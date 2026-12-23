@@ -1,0 +1,68 @@
+# Runs the real `t3 service` commands on real macOS runners, on main and on the fix for
+# https://github.com/pingdotgg/t3code/issues/11995. Push to this branch to run it again.
+name: t3 service on launchd
+
+on:
+  push:
+    branches: ["evidence/launchd-macos-15"]
+
+permissions:
+  contents: read
+
+env:
+  MAIN: 50a1d121bed09b19bc560052074544e589482255
+  FIX: f17c2516183ebec07a2696d374031edeffde687f
+
+jobs:
+  service:
+    name: ${{ matrix.os }}, ${{ matrix.build }}, ${{ matrix.part }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    continue-on-error: ${{ matrix.build == 'main' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15, build: main, part: commands }
+          - { os: macos-15, build: fix, part: commands }
+          - { os: macos-26, build: main, part: commands }
+          - { os: macos-26, build: fix, part: commands }
+          - { os: macos-15, build: fix, part: killed }
+          - { os: macos-15, build: fix, part: stuck }
+          - { os: macos-26, build: main, part: stuck }
+    steps:
+      - name: Check out the commit to test
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          repository: patrickballard/t3code
+          ref: ${{ matrix.build == 'main' && env.MAIN || env.FIX }}
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - name: Check out the test script
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          path: evidence
+          persist-credentials: false
+
+      - name: Setup Vite+
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+        with:
+          node-version-file: package.json
+          run-install: |
+            args:
+              - --frozen-lockfile
+              - --ignore-scripts
+              - --filter=t3...
+
+      - name: Run the service commands
+        shell: bash
+        run: |
+          status=0
+          echo '```text' >> "$GITHUB_STEP_SUMMARY"
+          evidence/service-on-launchd.sh "$GITHUB_WORKSPACE" ${{ matrix.part }} 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || status=$?
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          exit $status

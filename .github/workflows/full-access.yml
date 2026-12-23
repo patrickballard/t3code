@@ -1,0 +1,68 @@
+# Checks for Full access while another Claude process rewrites its settings. Lives only on this side branch.
+name: full access checks
+on:
+  push:
+    branches: [ci/full-access]
+permissions:
+  contents: read
+concurrency:
+  group: full-access
+  cancel-in-progress: true
+env:
+  HEAD_SHA: "5e54f47e2c20912ce67d3d2f1ec39081d748e32f"
+  BASE_SHA: "0797977d0bab028b4c52a18b89868f7abaf0c16e"
+jobs:
+  changed:
+    name: check changed
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { ref: "5e54f47e2c20912ce67d3d2f1ec39081d748e32f", fetch-depth: 2 }
+      - uses: ./.github/actions/setup-ci-deps
+      - run: vp run check:changed --compact "$BASE_SHA"
+
+  adapter:
+    name: adapter tests, main and fix
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { ref: "5e54f47e2c20912ce67d3d2f1ec39081d748e32f", fetch-depth: 2 }
+      - uses: ./.github/actions/setup-ci-deps
+        with: { save-pnpm-store: "false" }
+      - name: With the fix
+        working-directory: apps/server
+        run: vp test run src/orchestration-v2/Adapters/ClaudeAdapter.test.ts
+      - name: On main the new checks fail
+        working-directory: apps/server
+        run: |
+          git show "$BASE_SHA:apps/server/src/orchestration-v2/Adapters/ClaudeModeAvailability.ts" > src/orchestration-v2/Adapters/ClaudeModeAvailability.ts
+          if vp test run src/orchestration-v2/Adapters/ClaudeAdapter.test.ts; then echo "::error::passes on main"; exit 1; fi
+
+  scenario:
+    name: real app, main and fix
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { ref: "5e54f47e2c20912ce67d3d2f1ec39081d748e32f", fetch-depth: 2 }
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { path: .scratch-ci }
+      - uses: ./.github/actions/setup-ci-deps
+        with: { save-pnpm-store: "false" }
+      - run: npm install --global @anthropic-ai/claude-code@2.1.357 && claude --version
+      - run: node_modules/.bin/e2e-web install chromium --with-deps
+        working-directory: scripts
+      - run: mv .scratch-ci/full-access-survives-a-settings-rewrite.e2e.ts scripts/scenarios/ && rm -rf .scratch-ci
+      - name: Fails on main, passes with the fix
+        run: vp run scenarios:prove scripts/scenarios/full-access-survives-a-settings-rewrite.e2e.ts --base "$BASE_SHA"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: real-app
+          path: scripts/.e2e/
+          include-hidden-files: true
+          retention-days: 7
+      - if: always()
+        run: cat scripts/.e2e/prove/proof.md || true

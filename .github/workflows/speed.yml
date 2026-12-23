@@ -1,0 +1,41 @@
+# Checks for the file search fix, on GitHub's machines. Lives only on this side branch.
+name: search index speed
+on:
+  push:
+    branches: [ci/search-index-speed]
+permissions:
+  contents: read
+concurrency:
+  group: search-index-speed
+  cancel-in-progress: true
+env:
+  HEAD_SHA: "e75d768a57150d2203da22c92be51f25e0952d1b"
+  BASE_SHA: "488ae8cf052a15683865b2d3702ca4f468128b21"
+jobs:
+  answers:
+    name: time of regexes, machine ${{ matrix.part }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { ref: "e75d768a57150d2203da22c92be51f25e0952d1b", fetch-depth: 2 }
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { path: .scratch-ci }
+      - uses: ./.github/actions/setup-ci-deps
+        with: { install-args: "--filter t3...", save-pnpm-store: "false" }
+      - name: Set up main and the project
+        shell: bash
+        run: |
+          git worktree add -q --detach "$RUNNER_TEMP/main" "$BASE_SHA"
+          (cd "$RUNNER_TEMP/main" && vp install --filter t3... | tail -3)
+          ln -s "$GITHUB_WORKSPACE" "$RUNNER_TEMP/fix"
+          for side in main fix; do cp "$GITHUB_WORKSPACE"/.scratch-ci/scripts/*.mjs "$RUNNER_TEMP/$side/apps/server/"; done
+          git clone -q "file://$GITHUB_WORKSPACE" "$RUNNER_TEMP/project"
+      - name: Time of each regex, main and fix
+        shell: bash
+        run: |
+          for side in ${{ matrix.part == 2 && 'fix main' || 'main fix' }}; do echo "=== $side"; (cd "$RUNNER_TEMP/$side/apps/server" && node steps.mjs "$RUNNER_TEMP/project" "$GITHUB_WORKSPACE/.scratch-ci/scripts/queries.json" 15 "$GITHUB_WORKSPACE/.scratch-ci/scripts/patterns.json"); done

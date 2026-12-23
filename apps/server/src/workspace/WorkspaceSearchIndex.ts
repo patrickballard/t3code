@@ -58,7 +58,7 @@ const IMAGE_SEARCH_CONSTRAINT = `**/*.{${PROJECT_FAVICON_EXTENSIONS.map((extensi
   extension.slice(1).replace(/[a-z]/g, (letter) => `[${letter}${letter.toUpperCase()}]`),
 ).join(",")}}`;
 
-// fff 0.11 disables filename fallback above this match count per base/overflow segment.
+// fff disables filename fallback above this match count per base/overflow segment.
 const FFF_FILENAME_FALLBACK_MAX_MATCHES = 15_000;
 
 const WORKSPACE_INDEX_MAX_ENTRIES = 25_000;
@@ -324,10 +324,9 @@ function isGrepFilterWord(word: string): boolean {
 
 function insertRegexFlags(query: string, flags: string): string {
   const words = [...query.matchAll(/\S+/g)];
-  // Keep leading file filters intact so fff still parses them as filters.
-  const searchWord = words.find(
-    ([word]) => isLonePathSearchWord(word, words.length) || !isGrepFilterWord(word),
-  );
+  // Keep leading file filters intact so fff still parses them as filters. A lone `src/*` is only
+  // the regex, or fff would pick the files by it as well.
+  const searchWord = words.find(([word]) => words.length === 1 || !isGrepFilterWord(word));
   if (!searchWord) return query;
   const flag = isGrepFilterWord(`${flags}${searchWord[0]}`) ? String.raw`\x00{0}${flags}` : flags;
   return `${query.slice(0, searchWord.index)}${flag}${query.slice(searchWord.index)}`;
@@ -348,6 +347,18 @@ function stripInternalRegexFlags(error: string): string {
 }
 
 const SIGNIFICANT_REGEX_WHITESPACE = /^ | $|  |\t/;
+
+// fff splits a query at white space. Spelled out, it keeps the words together.
+function encodeWhitespace(pattern: string): string {
+  return pattern.replace(/\\[^]|\p{White_Space}/gu, (part) => {
+    const character = part.at(-1)!;
+    if (!/\p{White_Space}/u.test(character)) return part;
+    const codePoint = character.codePointAt(0)!;
+    return codePoint <= 0x7f
+      ? `\\x${codePoint.toString(16).padStart(2, "0")}`
+      : `\\u{${codePoint.toString(16)}}`;
+  });
+}
 
 // fff trims and joins search words with one space before compiling a regex. Encode significant
 // spaces and tabs in each search run while keeping file filter words separate, except in extended
@@ -406,16 +417,19 @@ function preserveRegexWhitespace(query: string): string {
   return result;
 }
 
-// fff greps a lone `src/` or `/src` folder word as text.
-function isLonePathSearchWord(word: string, wordCount: number): boolean {
-  return wordCount === 1 && /^\/.*[^/]|^[^*!].*\/$/s.test(word);
-}
-
 // Filter words as fff's plain mode reads them. Its regex mode also reads a brace glob without a `/`
 // (`{a,b}`, `x{a,b}y`) as a filter, but plain mode searches it as text.
 function isPlainGrepFilterWord(word: string, wordCount: number): boolean {
   if (wordCount === 1 || !isGrepFilterWord(word)) return false;
   return !isGrepGlob(word) || word.includes("/") || /^(?:!|\*\.)/.test(word);
+}
+
+// Only for path globs: fff searches for a lone word.
+function crossFilterFolders(query: string, isFilter: (word: string) => boolean): string {
+  if (!/\S\s+\S/.test(query)) return query;
+  return query.replace(/\S+/g, (word) =>
+    /[/{]/.test(word) && isFilter(word) ? crossFolders(word) : word,
+  );
 }
 
 function foldCaseForFffLiteralQuery(query: string): string {
@@ -427,12 +441,7 @@ function foldCaseForFffLiteralQuery(query: string): string {
 
   const flushRun = (end: number) => {
     const raw = query.slice(runStart, end);
-    const encoded = foldCaseForLiteralSearch(raw).replace(/\p{White_Space}/gu, (character) => {
-      const codePoint = character.codePointAt(0)!;
-      return codePoint <= 0x7f
-        ? `\\x${codePoint.toString(16).padStart(2, "0")}`
-        : `\\u{${codePoint.toString(16)}}`;
-    });
+    const encoded = encodeWhitespace(foldCaseForLiteralSearch(raw));
     result +=
       isGrepFilterWord(encoded) || /^(?:\\[*!/]|[!*])/.test(encoded)
         ? `\\x00{0}${encoded}`
@@ -489,11 +498,10 @@ function buildContentSearchQuery(input: Omit<ProjectSearchContentsInput, "cwd">)
   const lone = input.query.trim();
   // fff would filter files by a lone `!user` or `src/*` as well. Behind an escape it is only text.
   if (!/\s/.test(lone) && isGrepFilterWord(lone)) {
-    // In regex mode fff turns every `\n` into a line break, even behind an escaped backslash.
-    const text = input.caseSensitive
-      ? escapeRegExp(lone).replaceAll("\\n", "\\[n]")
-      : foldCaseForLiteralSearch(lone);
-    return { searchQuery: `\\x00{0}${text}`, regexMode: true };
+    return {
+      searchQuery: `\\x00{0}${literalPattern(lone, input.caseSensitive)}`,
+      regexMode: true,
+    };
   }
   return {
     searchQuery: input.caseSensitive ? input.query : input.query.toLowerCase(),
@@ -534,6 +542,13 @@ function foldCaseForLiteralSearch(query: string): string {
   }).join("");
 }
 
+function literalPattern(text: string, caseSensitive: boolean): string {
+  // In regex mode fff turns every `\n` into a line break, even behind an escaped backslash.
+  return caseSensitive
+    ? escapeRegExp(text).replaceAll("\\n", "\\[n]")
+    : foldCaseForLiteralSearch(text);
+}
+
 const BARE_WORD = /^[\p{Letter}\p{Mark}\p{Number}_]+$/u;
 const REGEX_ASSERTIONS_ONLY = /^(?:[$^]|\\[AbBz])*$/;
 const REGEX_WORD_BRANCH = /^(?:[\p{Letter}\p{Mark}\p{Number}_]\+?)+$/u;
@@ -561,7 +576,8 @@ const BAD_SECOND_OF_4 = String.raw`(?:\xF0[\x80-\x8F]|\xF4[\x90-\xBF])`;
 // too few or too many for the byte in front of them.
 const ILL_FORMED_BEFORE = [
   String.raw`[\xC0-\xFF]`,
-  String.raw`(?:^|[^\x80-\xBF\xC2-\xF4\x0a])${CONTINUATION}{1,3}`,
+  // `\b` stands for an ASCII word character: a start that takes one in slows the regex engine.
+  String.raw`(?:^|\b|[^\w\x80-\xBF\xC2-\xF4\x0a])${CONTINUATION}{1,3}`,
   String.raw`[\xC2-\xDF]${CONTINUATION}{2,3}`,
   String.raw`[\xE0-\xEF](?:${CONTINUATION}|${CONTINUATION}{3})`,
   String.raw`[\xF0-\xF4]${CONTINUATION}{1,2}`,
@@ -632,15 +648,37 @@ function buildWholeWordPrefilter(
     input.caseSensitive || regexMode || /\p{Uppercase}/u.test(searchQuery)
       ? literal
       : literal.replace(/[a-z]/g, (letter) => `[${letter}${letter.toUpperCase()}]`);
-  const pattern = `${WORD_START}${word}${WORD_END}`;
-  return { pattern, word: new RegExp(word, "gu"), exact: pattern };
+  return {
+    // Opens with the word, so the regex engine can jump from hit to hit.
+    pattern: `(?-u:\\b{start-half})${word}${WORD_END}`,
+    word: new RegExp(word, "gu"),
+    exact: `${WORD_START}${word}${WORD_END}`,
+  };
 }
 
+// Only letters, `\w`, `\d`, groups and quantifiers.
+const REGEX_OF_WORDS = /^(?:[\p{Letter}\p{Mark}\p{Number}_]|\\[dw]|\(\?:|[()|+*?])+$/u;
+
 // Patterns that only match word characters need the exact outer boundaries. Other patterns can
-// match punctuation at either edge, so include the native boundary assertion for those matches.
-function buildWholeWordRegex(searchQuery: string, wordOnly: boolean): string {
-  if (wordOnly) return `${WORD_START}(?:${searchQuery})${WORD_END}`;
-  return `(?:(?u:\\b)|${WORD_START})(?:${searchQuery})(?:(?u:\\b)|${WORD_END})`;
+// match punctuation at either edge, where a word character beside it is a boundary too. `(?u:\b)`
+// covers both, but slows the regex engine in every file with letters outside ASCII. The ASCII half
+// boundaries let in a few more lines, where `.`, a class, an escape or a group meets one in a word.
+function buildWholeWordRegex(searchQuery: string, query: string, isRegex: boolean): string {
+  const wordOnly = isRegex && REGEX_OF_WORDS.test(query);
+  // Next to such a letter a half boundary always holds. With `é|\.id` or `é?\.id`, though, a match
+  // can start with something else.
+  const edgesVary = isRegex && /\||^.[?*{]/u.test(query);
+  const isOtherLetter = (character = "") =>
+    !edgesVary && character > "\x7f" && WORD_CHARACTER.test(character);
+  const before =
+    wordOnly || isOtherLetter(codePointAt(query, 0))
+      ? WORD_START
+      : String.raw`(?:(?-u:\b{end-half})|${WORD_START})`;
+  const after =
+    wordOnly || isOtherLetter(codePointBefore(query, query.length))
+      ? WORD_END
+      : String.raw`(?:(?-u:\b{start-half})|${WORD_END})`;
+  return `${before}(?:${searchQuery})${after}`;
 }
 
 // Edges for the search itself, so lines that hold the regex only inside longer words do not use up
@@ -920,9 +958,9 @@ const joinEntryPath = (directory: string, name: string) =>
   directory ? `${directory}/${name}` : name;
 
 /**
- * fff skips symlinks, and `followSymlinks` drops file links, dedupes folder links, and walks out
- * of the workspace. So links are read from the folders fff already indexed (ignore rules applied),
- * without descending into them, and kept only when they resolve inside the workspace.
+ * fff skips symlinks, and `followSymlinks` dedupes folder links and walks out of the workspace. So
+ * links are read from the folders fff already indexed (ignore rules applied), without descending
+ * into them, and kept only when they resolve inside the workspace.
  *
  * Untraced: it runs once per indexed folder, under `WorkspaceSearchIndex.scanSymlinkEntries`' span.
  */
@@ -1006,10 +1044,32 @@ function decideByIgnoreFiles(
 
 const GLOB_WORD = /[*?]|\{[^}]*,/;
 const EXTENSION_GLOB = /^\*\.([^*?{}/]+)$/;
+const EMPTY_CHOICE = /^(!?)(.*?)\{(?:,((?:[^{}]|\{[^{}]*\})+)|((?:[^{}]|\{[^{}]*\})+),)\}(.*)$/;
 
 // fff matches plain words smart-case but globs case-sensitively, so only plain words fold.
 function lowercasePlainWords(query: string): string {
   return query.replace(/\S+/g, (word) => (GLOB_WORD.test(word) ? word : word.toLowerCase()));
+}
+
+// `*` and `?` cross folders, as in `globMatcher`. fff 0.12 keeps them inside one folder, finds
+// nothing for `./src/*` and drops the empty choice in `*.ts{,x}`, so globs are spelled out for it.
+// It reads `*.ts` as an extension and `\*` as text, and some 120 nested braces abort the process.
+function crossFolders(word: string): string {
+  if (word.split("{").length > 64) return word.replaceAll("{", "");
+  if (!GLOB_WORD.test(word) || /^!?(?:\\|\*(?:\.[^*?{}/]*)?$)/.test(word)) return word;
+  let glob = word.replace(/^(!?)\.\//, "$1");
+  // Three rounds are enough for two empty choices.
+  for (let round = 0; round < 3; round += 1) {
+    glob = glob.replace(EMPTY_CHOICE, "$1{$2$5,$2{$3$4}$5}");
+  }
+  // Beside a `**` a star stays inside its folder.
+  if (/[*?]/.test(glob) && !glob.includes("**")) {
+    return glob.replace(/\\.|\[[^\]]*\]|[*?]/g, (part) =>
+      part === "*" ? "{*,*/**/*}" : part === "?" ? "{?,/}" : part,
+    );
+  }
+  // Braces miss folders, whose paths end in a `/`, and see only file names without one.
+  return glob.includes("{") ? glob.replace(/^(!?)(.*)/, "$1{$2,$2/}") : glob;
 }
 
 /**
@@ -1105,7 +1165,7 @@ function minTokenLength(tokens: ReadonlyArray<GlobToken>): number {
   return total;
 }
 
-// fff's `*` and `?` cross folders. Matching tracks every reachable path offset at once, so a
+// `*` and `?` cross folders here. Matching tracks every reachable path offset at once, so a
 // typed glob costs its length times the path length, however many wildcards or braces it has.
 function globMatcher(glob: string): (path: string) => boolean {
   const tokens = parseGlob(glob, 0, glob.length, 0);
@@ -1578,7 +1638,8 @@ function mergeSymlinkMatches(
   };
 }
 
-// fff applies .gitignore files only; Git also ignores paths from .git/info/exclude and the global excludes file.
+// fff applies Git's ignore rules too, but misses a global excludes file that an included config
+// names, and skips links, which are listed here.
 const listGitIgnoredPaths = Effect.fn("WorkspaceSearchIndex.listGitIgnoredPaths")(function* (
   vcsProcess: VcsProcess.VcsProcess["Service"],
   cwd: string,
@@ -1643,7 +1704,7 @@ function isIgnoredPath(
   hostIsWindows: boolean,
 ): boolean {
   const posixPath = trimDirectorySeparator(toPosixPath(relativePath, hostIsWindows));
-  // fff skips `.git` folders but indexes the `.git` file of a linked worktree or submodule.
+  // fff leaves these out, but a link listed here can be called `.git` too.
   if (/(?:^|\/)\.git(?:\/|$)/.test(posixPath)) return true;
   if (ignoredPaths.size === 0) return false;
   let candidate: string | undefined = posixPath;
@@ -1685,13 +1746,17 @@ const createFinder = Effect.fn("WorkspaceSearchIndex.createFinder")(function* (
 const waitForIndexReady = Effect.fn("WorkspaceSearchIndex.waitForIndexReady")(function* <E>(
   cwd: string,
   finder: FileFinderType,
+  variant: WorkspaceSearchIndexVariant,
   onFailure: (input: { readonly reason: string; readonly cause?: unknown }) => E,
 ): Effect.fn.Return<void, E | WorkspaceSearchIndexScanTimedOut> {
+  // fff knows every path once its scan ends, but calls the index ready only after it has also
+  // read the files to tell text from binary. Path searches do not need that.
+  const wait = variant === "paths" ? "waitForScan" : "waitForIndexReady";
   const result = yield* Effect.tryPromise({
-    try: () => finder.waitForIndexReady(WORKSPACE_INDEX_SCAN_TIMEOUT_MS),
+    try: () => finder[wait](WORKSPACE_INDEX_SCAN_TIMEOUT_MS),
     catch: (cause) =>
       onFailure({
-        reason: "FileFinder.waitForIndexReady rejected unexpectedly.",
+        reason: `FileFinder.${wait} rejected unexpectedly.`,
         cause,
       }),
   });
@@ -1796,6 +1861,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     yield* waitForIndexReady(
       cwd,
       finder,
+      variant,
       ({ reason, cause }) =>
         new WorkspaceSearchIndexCreateFailed({
           cwd,
@@ -2603,6 +2669,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
       yield* waitForIndexReady(
         cwd,
         finder,
+        variant,
         ({ reason, cause }) =>
           new WorkspaceSearchIndexRefreshFailed({
             cwd,
@@ -2648,7 +2715,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
   );
 
   const searchNames = Effect.fn("WorkspaceSearchIndex.searchNames")(function* (
-    query: string,
+    typedQuery: string,
     limit: number,
     kind: ProjectEntryKind | undefined,
     imageOnly: boolean | undefined,
@@ -2663,7 +2730,10 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     const indexLimit = limit + linkPaths.size - symlinks.length;
     const pageSize = Math.max(1, indexLimit + 1);
     const merge = (indexed: ProjectSearchEntriesResult) =>
-      mergeSymlinkMatches(indexed, linkPaths, symlinks, query, limit);
+      mergeSymlinkMatches(indexed, linkPaths, symlinks, typedQuery, limit);
+    // fff takes a lone path for text when it only looks for files.
+    const lonePath = (kind === "file" || imageOnly) && isLoneFuzzyPath(typedQuery);
+    const query = lonePath ? typedQuery : typedQuery.replace(/\S+/g, crossFolders);
     if (kind === "file" || imageOnly) {
       const searchFiles = (fileQuery: string, size: number) =>
         searchVisible(
@@ -2733,8 +2803,8 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     return { ...mapped, truncated: incompleteBeforeQuery || mapped.truncated };
   });
 
-  const searchContents: WorkspaceSearchIndex["Service"]["searchContents"] = Effect.fn(
-    "WorkspaceSearchIndex.searchContents",
+  const searchLines: WorkspaceSearchIndex["Service"]["searchContents"] = Effect.fn(
+    "WorkspaceSearchIndex.searchLines",
   )(function* (input) {
     const wordRegex =
       input.wholeWord && input.useRegex ? simplifyWholeWordRegex(input.query) : undefined;
@@ -2751,6 +2821,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
       yield* waitForIndexReady(
         cwd,
         finder,
+        variant,
         ({ reason, cause }) =>
           new WorkspaceSearchIndexSearchFailed({
             cwd,
@@ -2918,7 +2989,9 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
             regexMode
               ? searchQuery
               : `(?${input.caseSensitive ? "" : "i"}:${escapeRegExp(input.query)})`,
-            wordRegex !== undefined,
+            searchInput.query,
+            // An invalid regex such as `run(` is searched as text.
+            input.useRegex && regexFallbackError === undefined,
           );
         const confirmation =
           confirmationQuery === searchQuery
@@ -2930,7 +3003,8 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
                   maxMatchesPerFile: Math.min(CONTENT_SEARCH_MAX_MATCHES_PER_FILE, rawPageSize) + 1,
                   pageSize: rawPageSize,
                   cursor: pageCursor,
-                  timeBudgetMs: Math.max(1, Math.ceil(deadline - performance.now())),
+                  // Lines go missing if this runs out of time, so it does not share the first one's.
+                  timeBudgetMs: CONTENT_SEARCH_TIME_BUDGET_MS,
                 }),
               );
         if (confirmation.regexFallbackError === undefined) {
@@ -2965,6 +3039,13 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
         });
       }
       nextCursor = result.nextCursor;
+      // `он` also ends many longer words. If those fill most of a page, the next ones need exact edges.
+      if (
+        wholeWordPrefilter &&
+        itemRanges.filter((r) => r.length > 0).length * 2 < itemRanges.length
+      ) {
+        searchQuery = wholeWordPrefilter.exact;
+      }
       if (result.regexFallbackError !== undefined) {
         regexFallbackError ??= stripInternalRegexFlags(result.regexFallbackError);
       }
@@ -2973,11 +3054,47 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
       (matches.length < input.limit && nextCursor !== null && performance.now() < deadline)
     );
 
+    // fff takes `https?://`, and `</` in `</ *div`, for file filters. The rest of such a regex may
+    // not be valid, which does not matter if the filters leave no file to search.
+    const words = input.query.trim().split(/\s+/);
+    const filters = words.filter((word) => isPlainGrepFilterWord(word, words.length));
+    if (
+      regexFallbackError !== undefined &&
+      matches.length === 0 &&
+      words.length > 1 &&
+      filters.length > 0
+    ) {
+      const anyLine = crossFilterFolders(`${filters.join(" ")} ^`, isGrepFilterWord);
+      const left = yield* runSearch(input.query, input.limit, "grep", () =>
+        finder.grepAsync(anyLine, { mode: "regex", maxMatchesPerFile: 1, pageSize: 1 }),
+      );
+      if (left.items.length === 0) regexFallbackError = undefined;
+    }
     return {
       matches: matches.slice(0, input.limit),
       truncated: matches.length > input.limit || fileCapped || nextCursor !== null,
       ...(regexFallbackError !== undefined ? { regexFallbackError } : {}),
     };
+  });
+
+  const searchContents: WorkspaceSearchIndex["Service"]["searchContents"] = Effect.fn(
+    "WorkspaceSearchIndex.searchContents",
+  )(function* (input) {
+    const query = crossFilterFolders(input.query, isGrepFilterWord);
+    const result = yield* searchLines({ ...input, query });
+    if (query === input.query || result.matches.length > 0 || result.truncated) return result;
+    // When filters leave no hit, fff searches for the whole query as text. That has to be the
+    // typed one, and as a single word none of it is a filter.
+    const typed = input.query.trim();
+    const text = yield* searchLines({
+      ...input,
+      query: encodeWhitespace(input.useRegex ? typed : literalPattern(typed, input.caseSensitive)),
+      useRegex: true,
+    });
+    const found = text.matches.length > 0 && text.regexFallbackError === undefined;
+    // With nothing but filters, the note has to be about the typed regex.
+    const onlyFilters = typed.split(/\s+/).every(isGrepFilterWord);
+    return found || (onlyFilters && result.regexFallbackError !== undefined) ? text : result;
   });
 
   return WorkspaceSearchIndex.of({ list, refresh, search, searchContents });

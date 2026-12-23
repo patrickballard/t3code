@@ -313,7 +313,10 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
         ]);
         expect((yield* search("*.{ts}")).toSorted()).toEqual(["src/foo{bar}.ts", "src/main.ts"]);
         expect(yield* search("src/{main}.ts")).toEqual(["src/main.ts"]);
+        expect((yield* search("**/{app,game}")).toSorted()).toEqual(["src/app", "src/app/game"]);
         expect(yield* search("src/{foo{bar},notes}.md")).toEqual(["src/notes.md"]);
+        expect(yield* search("src/{main,no}{,tes}.md{,x}")).toEqual(["src/notes.md"]);
+        expect(yield* search("src/notes{,.{old,new}}{.{a,b},}.md")).toEqual(["src/notes.md"]);
       }),
     );
 
@@ -372,6 +375,8 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
         const cwd = yield* makeTempDir({ prefix: "t3code-workspace-gitfile-" });
         const gitDirs = yield* makeTempDir({ prefix: "t3code-workspace-gitdirs-" });
         yield* git(cwd, ["init", `--separate-git-dir=${gitDirs}/root`]);
+        // Git records this for a submodule, and fff does not find the repository without it.
+        yield* git(cwd, ["config", "core.worktree", cwd]);
         yield* git(cwd, ["init", `--separate-git-dir=${gitDirs}/sub`, "vendor/sub"]);
         yield* writeTextFile(cwd, ".gitmodules", "");
         yield* writeTextFile(cwd, "vendor/sub/lib.ts", "export {};");
@@ -613,6 +618,10 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
           "src/nested-link.ts",
         ]);
         expect(yield* search("**/nested-link.ts")).toEqual(["src/nested-link.ts"]);
+        expect(yield* search("*rc*")).toEqual(["src/index.ts", "src/nested-link.ts"]);
+        expect(yield* search("*.ts !*rc*")).toEqual(["index-link.ts"]);
+        expect(yield* search("src?index.ts")).toEqual(["src/index.ts"]);
+        expect(yield* search("s*c/")).toEqual(["src/index.ts"]);
         expect(yield* search("*.ts !/src/")).toEqual(["index-link.ts"]);
         expect(yield* search("*.{ts}")).toContain("index-link.ts");
         expect(yield* search("*.ts !src/nested-link.ts")).toEqual([

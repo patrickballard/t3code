@@ -1,0 +1,15 @@
+[
+ {"who":"hhharryyyyy","card":["datadog","_dd_guc"],"reported":["datadog"],"deny":["mcp__buildkite__create_build"]},
+ {"who":"andywillis101","card":["github","pull_request_read"],"reported":["github"],"ask":["mcp__github__merge_pull_request","mcp__github__merge_*"],"deny":["mcp__github__push_files","mcp__github__push_*","mcp__github__create_or_update_file","mcp__github__delete_file","mcp__github__delete_*","mcp__github__create_branch","mcp__github__update_pull_request_branch"]},
+ {"who":"ascrazy","card":["datadog","_dd_gff"],"reported":["datadog"],"deny":["mcp__datadog__delete_datadog_dashboard"]},
+ {"who":"andreaseger","card":["datadog","_dd_guc"],"reported":["datadog"],"ask":["mcp__atlassian__createJiraIssue","mcp__atlassian__editJiraIssue"]},
+ {"who":"benjaminwagner","card":["datadog","_dd_guc"],"reported":["datadog"],"deny":["mcp__*__read_file","mcp__*__execute_sql_query"]},
+ {"who":"te6-in","card":["internal","read_view_data"],"reported":["internal"],"deny":["mcp__claude_ai_Linear__*customer*","mcp__claude_ai_Slack__*canvas*","mcp__claude_ai_Notion__notion-move-pages"]},
+ {"who":"cuchanski","card":["example_chat","read_card"],"reported":["example_chat"],"deny":["mcp__example_docs__delete_page"]},
+ {"who":"cuchanski, 2nd","card":["example_chat","read_card"],"reported":["example_chat"],"deny":["mcp__example_docs__*"]},
+ {"who":"achtan","card":["claude.ai ClickUp","clickup_get_list_location"],"reported":["claude.ai ClickUp"],"ask":["mcp__claude_ai_ClickUp__clickup_delete_task","mcp__clickup__clickup_delete_*"]},
+ {"who":"HyagoAlvesWH","card":["claude.ai Atlassian MCP","searchJiraIssuesUsingJql"],"reported":["claude.ai Atlassian MCP"],"deny":["mcp__claude_ai_Atlassian_MCP__executeDestructive","mcp__claude_ai_Github__delete_repository"]},
+ {"who":"pneuma-io","card":["kling","query_tasks"],"reported":["kling","t3-code"],"deny":["Agent","Task","mcp__t3-code__schedule_task","mcp__t3-code__t3_thread_start"]},
+ {"who":"lelmarir","card":["claude.ai Atlassian MCP","searchJiraIssuesUsingJql"],"reported":["claude.ai Atlassian MCP"],"deny":["mcp__claude_ai_Atlassian_MCP__createJiraIssue","mcp__claude_ai_Atlassian_MCP__editJiraIssue"]},
+ {"who":"chase-teichmann","card":["datadog","_dd_wfd"],"reported":["datadog"],"deny":["mcp__example__delete_page","mcp__example__create_*"]}
+]

@@ -1,0 +1,99 @@
+# MCP cards and Claude's permission rules, before and after the fix. Lives only on this side branch.
+name: MCP card rules
+on:
+  push:
+    branches: [ci/mcp-card-rules]
+permissions:
+  contents: read
+concurrency:
+  group: mcp-card-rules
+  cancel-in-progress: true
+env:
+  HEAD_SHA: "1bdc754dbb00dec481c2877adc2ca09f1c0b2f28"
+  BASE_SHA: "057c693a9c636ca81c97a59ecbd5fd695e645873"
+  ADAPTER: apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts
+jobs:
+  changed:
+    name: check changed
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { ref: "1bdc754dbb00dec481c2877adc2ca09f1c0b2f28", fetch-depth: 2 }
+      - uses: ./.github/actions/setup-ci-deps
+        with: { save-pnpm-store: "false" }
+      - run: vp run check:changed --compact "$BASE_SHA"
+
+  adapter:
+    name: adapter tests, main and fix
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { ref: "1bdc754dbb00dec481c2877adc2ca09f1c0b2f28", fetch-depth: 2 }
+      - uses: ./.github/actions/setup-ci-deps
+        with: { save-pnpm-store: "false" }
+      - name: With the fix
+        working-directory: apps/server
+        run: vp test run src/orchestration-v2/Adapters/ClaudeAdapter.test.ts src/mcpApps
+      - name: On main the new row fails
+        working-directory: apps/server
+        run: |
+          git show "$BASE_SHA:$ADAPTER" > src/orchestration-v2/Adapters/ClaudeAdapter.ts
+          if vp test run src/orchestration-v2/Adapters/ClaudeAdapter.test.ts -t "applies Claude's permission rules"; then echo "::error::passes on main"; exit 1; fi
+
+  cli:
+    name: real Claude CLI as judge
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { ref: "1bdc754dbb00dec481c2877adc2ca09f1c0b2f28", fetch-depth: 2 }
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { path: .scratch-ci }
+      - uses: ./.github/actions/setup-ci-deps
+        with: { save-pnpm-store: "false" }
+      - run: npm install --global @anthropic-ai/claude-code@2.1.357 && claude --version
+      - name: Ask Claude about every rule
+        run: |
+          sdk="$(realpath apps/server/node_modules/@anthropic-ai/claude-agent-sdk)"; cli="$(realpath "$(which claude)")"; o=.scratch-ci/oracle
+          node "$o/forms2.mjs" "$sdk" "$cli" "$RUNNER_TEMP/a" bypassPermissions "$RUNNER_TEMP/a.json" & a=$!
+          node "$o/forms3.mjs" "$sdk" "$cli" "$RUNNER_TEMP/b" bypassPermissions "$RUNNER_TEMP/b.json" & b=$!
+          wait $a; wait $b
+      - name: Compare T3's decision with Claude's
+        run: |
+          git show "$BASE_SHA:$ADAPTER" > "$RUNNER_TEMP/main.ts"
+          for adapter in "$RUNNER_TEMP/main.ts" "$ADAPTER"; do
+            node .scratch-ci/oracle/compare.mjs "$adapter" packages/shared/src/mcpApp.ts "$RUNNER_TEMP/a.json" "$RUNNER_TEMP/b.json"
+            node .scratch-ci/oracle/reporters.mjs "$adapter" packages/shared/src/mcpApp.ts .scratch-ci/oracle/reporters.json
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with: { name: verdicts, path: "${{ runner.temp }}/*.json", retention-days: 7 }
+
+  scenario:
+    name: real app, main and fix
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { ref: "1bdc754dbb00dec481c2877adc2ca09f1c0b2f28", fetch-depth: 2 }
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { path: .scratch-ci }
+      - uses: ./.github/actions/setup-ci-deps
+        with: { save-pnpm-store: "false" }
+      - run: npm install --global @anthropic-ai/claude-code@2.1.357 && claude --version
+      - run: node_modules/.bin/e2e-web install chromium --with-deps
+        working-directory: scripts
+      - run: mv .scratch-ci/mcp-card-loads-its-data.e2e.ts .scratch-ci/metrics-model.ts .scratch-ci/metrics-server.mjs scripts/scenarios/ && rm -rf .scratch-ci
+      - name: Fails on main, passes with the fix
+        run: vp run scenarios:prove scripts/scenarios/mcp-card-loads-its-data.e2e.ts --base "$BASE_SHA"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: real-app
+          path: scripts/.e2e/
+          include-hidden-files: true
+          retention-days: 7
+      - if: always()
+        run: cat scripts/.e2e/prove/proof.md || true

@@ -1,0 +1,46 @@
+# Records the address of an answer's link through an outage. Lives only on this side branch.
+name: answer link after an outage
+on:
+  push:
+    branches: [ci/offline-link]
+permissions:
+  contents: read
+concurrency:
+  group: offline-link
+  cancel-in-progress: true
+jobs:
+  changed:
+    name: check changed
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { ref: "a4845526b054c899e776a7908ef1838a8588aa42", fetch-depth: 3 }
+      - uses: ./.github/actions/setup-ci-deps
+      - run: node apps/web/node_modules/playwright/cli.js install --only-shell chromium
+      - run: vp run check:changed --compact "8c944edf84c006d94034033915b0d500a1664731"
+  link:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: "the fix against the PR", head: "a4845526b054c899e776a7908ef1838a8588aa42", base: "8c944edf84c006d94034033915b0d500a1664731" }
+          - { name: "the PR against main", head: "8c944edf84c006d94034033915b0d500a1664731", base: "411777be821e691143c40a44ef81e677092e1408" }
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { ref: "${{ matrix.head }}", fetch-depth: 6 }
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { path: .scratch-ci }
+      - uses: ./.github/actions/setup-ci-deps
+        with: { save-pnpm-store: "false" }
+      - run: node_modules/.bin/e2e-web install chromium --with-deps
+        working-directory: scripts
+      - run: mv .scratch-ci/answer-link-after-an-outage.e2e.ts scripts/scenarios/ && rm -rf .scratch-ci
+      - name: Record the link on both sides
+        run: vp run scenarios:prove scripts/scenarios/answer-link-after-an-outage.e2e.ts --base "${{ matrix.base }}" 2>&1 | tee out.log || true
+      - name: What the link did
+        if: always()
+        run: grep -aE "LINK |✓|×|Proven|proven" out.log | cut -c1-600

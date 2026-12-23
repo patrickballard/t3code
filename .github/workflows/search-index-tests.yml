@@ -1,0 +1,110 @@
+# Checks for the file search fix, on GitHub's machines. Lives only on this side branch.
+name: search index tests
+on:
+  push:
+    branches: [ci/search-index-tests]
+permissions:
+  contents: read
+concurrency:
+  group: search-index-tests
+  cancel-in-progress: true
+env:
+  HEAD_SHA: "6794305ce5ab40587a72b1cd2d364296e794c0fd"
+  BASE_SHA: "694b469943c584c20d4600180837c426cd016e8a"
+jobs:
+  changed:
+    name: check changed
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { ref: "6794305ce5ab40587a72b1cd2d364296e794c0fd", fetch-depth: 2 }
+      - uses: ./.github/actions/setup-ci-deps
+      - run: vp run check:changed --compact "$BASE_SHA"
+      - run: vp test run src/workspace
+        working-directory: apps/server
+
+  repeat:
+    name: search tests, 60 times under load
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { ref: "6794305ce5ab40587a72b1cd2d364296e794c0fd", fetch-depth: 2 }
+      - uses: ./.github/actions/setup-ci-deps
+        with: { install-args: "--filter t3...", save-pnpm-store: "false" }
+      - name: Four at once, fifteen times
+        working-directory: apps/server
+        shell: bash
+        run: |
+          one() { for i in $(seq 1 15); do vp test run src/workspace/WorkspaceSearchIndex.test.ts src/workspace/WorkspaceEntries.test.ts --maxWorkers=1 > "$RUNNER_TEMP/repeat.$1.$i" 2>&1 || echo "failed: $1 $i"; done; }
+          one a & one b & one c & one d & wait
+          cat "$RUNNER_TEMP"/repeat.* | sed 's/\x1b\[[0-9;]*m//g' | grep "Tests  " | sort | uniq -c
+          if grep -q "FAIL" "$RUNNER_TEMP"/repeat.*; then grep -h -A25 "FAIL" "$RUNNER_TEMP"/repeat.* | head -120; exit 1; fi
+
+  windows:
+    name: Windows, ${{ matrix.side }}
+    runs-on: windows-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { side: fix, ref: "6794305ce5ab40587a72b1cd2d364296e794c0fd" }
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ matrix.ref }}
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+      - uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+        with: { node-version-file: package.json, cache: false, run-install: false }
+      - run: vp install --filter t3...
+      - name: Search tests
+        working-directory: apps/server
+        run: vp test run src/workspace/WorkspaceEntries.test.ts src/workspace/WorkspaceSearchIndex.test.ts
+
+  lists:
+    name: same file lists as main, ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix: { os: [windows-latest, ubuntu-latest] }
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { ref: "6794305ce5ab40587a72b1cd2d364296e794c0fd", path: fix, sparse-checkout: "/*\n!/.repos/\n", sparse-checkout-cone-mode: false }
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { ref: "694b469943c584c20d4600180837c426cd016e8a", path: main, sparse-checkout: "/*\n!/.repos/\n", sparse-checkout-cone-mode: false }
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { path: scratch-ci }
+      - uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+        with: { node-version-file: fix/package.json, cache: false, run-install: false }
+      - name: Install both versions
+        shell: bash
+        run: |
+          for side in main fix; do (cd $side && vp install --filter t3... | tail -2); cp scratch-ci/scripts/*.mjs $side/apps/server/; echo "$side $(node -p "require('./$side/apps/server/node_modules/@ff-labs/fff-node/package.json').version")"; done
+      - name: Odd file names, brought back by rules
+        shell: bash
+        run: |
+          W="$RUNNER_TEMP"; [ "$RUNNER_OS" = Windows ] && W="$(cygpath -m "$RUNNER_TEMP")"
+          mkdir -p "$W/odd"; (cd fix/apps/server && node escaped-names.mjs "$W/odd")
+      - name: Files that Git tracks although an exclude file names them
+        shell: bash
+        run: |
+          W="$RUNNER_TEMP"; [ "$RUNNER_OS" = Windows ] && W="$(cygpath -m "$RUNNER_TEMP")"
+          printf '%s\n' .DS_Store .idea/ .vscode/ '*.log' '*.swp' .env '.env.*' .claude/ CLAUDE.md dist/ build/ 'house/' 'star/*' > "$W/gitignore_global"
+          git config --global core.excludesFile "$W/gitignore_global"; git config --global core.longpaths true
+          bash scratch-ci/scripts/exclude-layouts.sh "$W/layouts"
+          G="$GITHUB_WORKSPACE"; [ "$RUNNER_OS" = Windows ] && G="$(cygpath -m "$GITHUB_WORKSPACE")"
+          for side in main fix; do (cd $side/apps/server && node whole-lists.mjs "$W/lists.$side.json" "$G/main" "$W"/layouts/*); done
+          node scratch-ci/scripts/compare-whole-lists.mjs "$W/lists.main.json" "$W/lists.fix.json"
+      - name: Small random projects with random ignore files
+        shell: bash
+        run: |
+          W="$RUNNER_TEMP"; [ "$RUNNER_OS" = Windows ] && W="$(cygpath -m "$RUNNER_TEMP")"
+          node scratch-ci/scripts/random-projects.mjs "$W/random" plain 400 101; node scratch-ci/scripts/random-projects.mjs "$W/random" ignore 400 102
+          for side in main fix; do (cd $side/apps/server && node whole-lists.mjs "$W/random.$side.json" "$W/random/*"); done
+          node scratch-ci/scripts/compare-random.mjs "$W/random.main.json" "$W/random.fix.json" "$W/random"

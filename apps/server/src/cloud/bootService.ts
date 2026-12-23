@@ -236,9 +236,14 @@ export function renderBootServicePlist(
 const LAUNCHD_HANDOFF_SCRIPT =
   'plist=$1; target=$2; shift 2; "$@"; status=$?; rm -f "$plist"; launchctl bootout "$target" >/dev/null 2>&1 || true; exit "$status"';
 
+// `bootout` returns while the job is still stopping, and `bootstrap` fails with EIO until launchd has
+// dropped the label. macOS 15 rejects `bootout --wait` and stops nothing, so poll instead, for a
+// little longer than the plist's ExitTimeOut.
+const LAUNCHD_STOP_SCRIPT =
+  'launchctl bootout "$1"; n=0; while launchctl print "$1" >/dev/null 2>&1; do n=$((n + 1)); [ "$n" -le 200 ] || exit 1; sleep 0.5; done';
+
 // Shell, not `t3 service restart`: the unit's launcher copy lacks the modules a CLI command loads.
-const LAUNCHD_RELOAD_SCRIPT =
-  'launchctl bootout --wait "$1"; launchctl enable "$1"; launchctl bootstrap "$2" "$3" || launchctl bootstrap "$2" "$3"';
+const LAUNCHD_RELOAD_SCRIPT = `${LAUNCHD_STOP_SCRIPT}; launchctl enable "$1"; launchctl bootstrap "$2" "$3" || launchctl bootstrap "$2" "$3"`;
 
 /**
  * Task Scheduler can neither set variables nor redirect output, so the launcher takes them as
@@ -446,7 +451,13 @@ function launchdManager(input: {
   const unitPath = launchdPlistPath(input.path, input.homeDir);
   const domainTarget = `gui/${input.uid}`;
   const serviceTarget = `${domainTarget}/${BOOT_SERVICE_LAUNCHD_LABEL}`;
-  // Unloaded jobs may reject bootout/enable. Bootstrap starts RunAtLoad/KeepAlive jobs; kickstart would restart them.
+  // Succeeds for a job that is not loaded.
+  const stopAgent = {
+    command: "/bin/sh",
+    args: ["-c", LAUNCHD_STOP_SCRIPT, "_", serviceTarget],
+    timeout: STOP_STEP_TIMEOUT,
+  };
+  // Unloaded jobs may reject enable. Bootstrap starts RunAtLoad/KeepAlive jobs; kickstart would restart them.
   return {
     kind: "launchd",
     unitPath,
@@ -455,16 +466,7 @@ function launchdManager(input: {
         homeDir: input.homeDir,
         environmentPath: input.environmentPath,
       }),
-    // bootout --wait is undocumented but waits through ExitTimeOut, preventing bootstrap EIO races.
-    stop: [
-      {
-        step: "stopping the installed launch agent",
-        command: "launchctl",
-        args: ["bootout", "--wait", serviceTarget],
-        optional: true,
-        timeout: STOP_STEP_TIMEOUT,
-      },
-    ],
+    stop: [{ step: "stopping the installed launch agent", ...stopAgent }],
     activate: [
       // A persisted `launchctl disable` override refuses bootstrap; clear it.
       {
@@ -487,15 +489,7 @@ function launchdManager(input: {
       },
     ],
     // Persisted launchctl disable overrides would block reinstall.
-    deactivate: [
-      {
-        step: "stopping the service",
-        command: "launchctl",
-        args: ["bootout", "--wait", serviceTarget],
-        optional: true,
-        timeout: STOP_STEP_TIMEOUT,
-      },
-    ],
+    deactivate: [{ step: "stopping the service", ...stopAgent }],
     finalize: [],
     // TCC keys the launch agent's privacy grants to its program path, so it must not change.
     launcherDir: serviceLauncherDir(input.baseDir),
@@ -1849,7 +1843,7 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
           : yield* launchdJobLoaded;
     return yield* Effect.acquireUseRelease(
       // Require every stop before repair when restoring, so the server releases the database.
-      // Otherwise stops are best-effort; launchd rejects bootout of an unloaded job.
+      // Otherwise stops are best-effort.
       // A failed stop may still stop the service, so restoration runs either way.
       runSteps(manager.stop.map((step) => ({ ...step, optional: !restore }))).pipe(Effect.exit),
       (stopped): Effect.Effect<A, E | BootServiceError, R> =>

@@ -36,6 +36,8 @@ const SCHTASKS = "D:\\WinNT\\System32\\schtasks.exe";
 const TASKKILL = "D:\\WinNT\\System32\\taskkill.exe";
 const POWERSHELL = "D:\\WinNT\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
 
+const stopsLaunchAgent = (command: string) => command.startsWith("/bin/sh -c launchctl bootout ");
+
 const windowsTaskOptions = {
   userId: "PC\\theo",
   homeDir: "C:\\Users\\theo",
@@ -132,7 +134,7 @@ const makeHarness = Effect.fn("test.make_boot_service_harness")(function* (
         command === "systemctl --user stop t3code.service" ||
         command === "systemctl --user disable --now t3code.service" ||
         command === "systemctl --user restart --no-block t3code.service" ||
-        command.startsWith("launchctl bootout --wait ") ||
+        stopsLaunchAgent(command) ||
         (input.command === SCHTASKS && input.args[0] === "/End")
       ) {
         markersAtStop.push(yield* fs.exists(marker));
@@ -185,16 +187,12 @@ const makeHarness = Effect.fn("test.make_boot_service_harness")(function* (
         command === "systemctl --user enable t3code.service" &&
         !(yield* fs.exists(path.join(managerUnitDir, "t3code.service")));
       // A timed-out stop may still stop the service.
-      if (
-        command === "systemctl --user stop t3code.service" ||
-        command.startsWith("launchctl bootout --wait ")
-      ) {
+      if (command === "systemctl --user stop t3code.service" || stopsLaunchAgent(command)) {
         control.active = false;
       }
       if (
         control.stateAfterStop !== undefined &&
-        (command === "systemctl --user stop t3code.service" ||
-          command.startsWith("launchctl bootout --wait "))
+        (command === "systemctl --user stop t3code.service" || stopsLaunchAgent(command))
       ) {
         yield* fs.writeFileString(statePath, control.stateAfterStop);
       }
@@ -1053,8 +1051,8 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
       expect(yield* fs.exists(launcherDir)).toBe(false);
       expect((yield* service.status).installed).toBe(false);
       expect(commands.some((command) => command.startsWith("systemctl "))).toBe(false);
-      // launchd can take 90s to bootout; the runner's 60s default could let bootstrap race it.
-      expect(timeouts.get("launchctl bootout --wait gui/501/com.t3tools.t3code.service")).toEqual(
+      // launchd can take 90s to stop the job; the runner's 60s default could let bootstrap race it.
+      expect([...timeouts].find(([command]) => stopsLaunchAgent(command))?.[1]).toEqual(
         Duration.seconds(120),
       );
     }),
@@ -1316,10 +1314,9 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
       const state = yield* fs.readFileString(statePath);
       const inside = yield* makeService(undefined, "1.2.4", undefined, true);
       const target = `gui/501/${BootService.BOOT_SERVICE_LAUNCHD_LABEL}`;
-      const bootout = `launchctl bootout --wait ${target}`;
       const relayMarker = path.join(baseDir, "runtime", DESKTOP_UPDATE_RESTART_MARKER_FILE);
       const readHandoff = Effect.gen(function* () {
-        expect(commands).not.toContain(bootout);
+        expect(commands.some(stopsLaunchAgent)).toBe(false);
         const plistPath = invocations.findLast(({ args }) => args[0] === "bootstrap")!.args[2]!;
         expect(plistPath).not.toBe(plan.unitPath);
         const plist = yield* fs.readFileString(plistPath);
@@ -1348,7 +1345,7 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
       control.active = false;
       commands.length = 0;
       expect(yield* inside.restart).toBe("restarted");
-      expect(commands).toContain(bootout);
+      expect(commands.some(stopsLaunchAgent)).toBe(true);
       expect(control.active).toBe(true);
     }),
   );
@@ -1488,14 +1485,20 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
     }),
   );
 
-  it.effect("ignores a bootout for an agent that is not loaded", () =>
+  // regression: #11995 uninstall removed the plist and left its job running
+  it.effect("keeps the launch agent installed when its job does not stop", () =>
     Effect.gen(function* () {
-      const { service, control } = yield* makeHarness("darwin");
-      yield* service.install();
-      control.failCommand = "launchctl bootout --wait gui/501/com.t3tools.t3code.service";
+      const { service, fs, commands, control } = yield* makeHarness("darwin");
+      const { unitPath } = yield* service.install();
+      yield* service.restart;
+      control.failCommand = commands.find(stopsLaunchAgent);
 
-      yield* service.install();
-      expect((yield* service.status).current).toBe(true);
+      commands.length = 0;
+      expect((yield* Effect.flip(service.install()))._tag).toBe("BootServiceCommandError");
+      expect((yield* Effect.flip(service.restart))._tag).toBe("BootServiceCommandError");
+      expect((yield* Effect.flip(service.uninstall))._tag).toBe("BootServiceCommandError");
+      expect(commands.some((command) => command.startsWith("launchctl bootstrap "))).toBe(false);
+      expect(yield* fs.exists(unitPath)).toBe(true);
     }),
   );
 });

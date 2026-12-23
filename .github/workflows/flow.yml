@@ -1,0 +1,31 @@
+# The mobile app's image address while the connection drops, on main and with the fix. Lives only on this side branch.
+name: offline image checks, mobile
+on:
+  push:
+    branches: [ci/offline-images-mobile]
+permissions:
+  contents: read
+concurrency:
+  group: offline-images-mobile
+  cancel-in-progress: true
+jobs:
+  hook:
+    name: mobile hook, main and fix
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { ref: "b39b875b47899825aa8570a867fed02cdfd745c0", fetch-depth: 2 }
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { path: .scratch-ci }
+      - uses: ./.github/actions/setup-ci-deps
+        with: { save-pnpm-store: "false" }
+      - run: mv .scratch-ci/asset-url-offline.test.tsx apps/mobile/src/state/ && rm -rf .scratch-ci
+      - name: With the fix
+        working-directory: apps/mobile
+        run: vp test run --project unit src/state/asset-url-offline.test.tsx
+      - name: On main it fails
+        working-directory: apps/mobile
+        run: |
+          git show "bd8b923852ee92e8930b6d2bfdf77ac964a2dbce:apps/mobile/src/state/assets.ts" > src/state/assets.ts
+          if vp test run --project unit src/state/asset-url-offline.test.tsx; then echo "::error::passes on main"; exit 1; fi

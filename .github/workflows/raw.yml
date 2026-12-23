@@ -1,0 +1,20 @@
+# Plain git grep counts for the one-word search fix. Lives only on this side branch.
+name: raw git grep counts
+on:
+  push:
+    branches: [ci/raw-counts]
+permissions:
+  contents: read
+jobs:
+  counts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { ref: "0e783b8f766b010568451d678a5d7cba8a3a3343" }
+      - shell: bash
+        run: |
+          for q in '!thread' '!project' '!settings' '!provider' '!session' '!input' 'packages/*' 'apps/*' '*.test.ts' '*.ts' '*.md' '**/*.ts' '*/src/*' 'src/**'; do
+            echo "$q | -i: $(git grep -F -i -e "$q" | wc -l) | -I -i: $(git grep -I -F -i -e "$q" | wc -l) | match case: $(git grep -I -F -e "$q" | wc -l)"; done
+          echo "tracked but ignored: $(git ls-files -ci --exclude-standard | wc -l)"
+          git grep -I -F -i -l -e 'packages/*' $(git ls-files -ci --exclude-standard | head -400) || true

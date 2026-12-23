@@ -29,12 +29,17 @@ it.live("keeps file filters and whitespace in regex searches", () =>
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-search-regex-filters-" });
-    yield* fileSystem.makeDirectory(path.join(cwd, "src"));
+    yield* fileSystem.makeDirectory(path.join(cwd, "src/lib"), { recursive: true });
     yield* fileSystem.makeDirectory(path.join(cwd, "other"));
+    yield* fileSystem.writeFileString(path.join(cwd, "src/lib/url.ts"), "// https://t3.gg docs\n");
+    yield* fileSystem.writeFileString(path.join(cwd, "url.ts"), "// docs src\n");
     yield* fileSystem.writeFileString(path.join(cwd, "src/app.ts"), "  HELLO\n");
-    yield* fileSystem.writeFileString(path.join(cwd, "src/api.ts"), "fetch('/API/Users')\n");
+    yield* fileSystem.writeFileString(
+      path.join(cwd, "src/api.ts"),
+      "fetch('/API/Users') /* docs src */\n",
+    );
     yield* fileSystem.writeFileString(path.join(cwd, "other/app.ts"), "HELLO\n");
-    yield* fileSystem.writeFileString(path.join(cwd, "other/app.js"), " HELLO\n");
+    yield* fileSystem.writeFileString(path.join(cwd, "other/app.js"), " HELLO\na src/* !/x*/ b\n");
     yield* fileSystem.writeFileString(path.join(cwd, "other/crlf.txt"), "tail;\r\n");
 
     const searchIndex = yield* WorkspaceSearchIndex.make(cwd, "content");
@@ -73,6 +78,33 @@ it.live("keeps file filters and whitespace in regex searches", () =>
     expect(yield* paths("tail;$")).toEqual(["other/crlf.txt"]);
     expect(yield* paths("other/ tail;$")).toEqual(["other/crlf.txt"]);
     expect(yield* paths("tail;.$")).toEqual([]);
+    expect(yield* paths("./src/* docs")).toEqual(["src/api.ts", "src/lib/url.ts"]);
+    expect(yield* paths("!src/* gg")).toEqual([]);
+    expect(yield* paths("{api,url}.ts docs")).toEqual(["url.ts"]);
+    expect(yield* paths("**/ gg")).toEqual(["src/lib/url.ts"]);
+    expect(yield* search("gone !{a,b}/*")).toEqual({ matches: [], truncated: false });
+    // fff takes one of the words for a path glob, then searches for the whole query as text.
+    expect(yield* paths(" *a src */ ")).toEqual(["other/app.js"]);
+    expect(yield* paths(String.raw`(gg|/\*) docs`)).toEqual(["src/api.ts", "src/lib/url.ts"]);
+    expect(yield* paths(String.raw`a\ src/\* !/x.*/ b`)).toEqual(["other/app.js"]);
+    const invalidGlob = yield* search("* !/x*/ b");
+    expect(invalidGlob.matches.map((match) => match.path)).toEqual(["other/app.js"]);
+    expect(invalidGlob.regexFallbackError).toBeDefined();
+    const pasted = yield* searchIndex.searchContents({
+      query: "a src/* !/x*/ b ",
+      limit: 10,
+      caseSensitive: false,
+      wholeWord: false,
+      useRegex: false,
+    });
+    expect(pasted.matches.map((match) => match.path)).toEqual(["other/app.js"]);
+    // A lone path glob is only the regex, and takes the flag for match case off.
+    expect(yield* paths("src/*")).toEqual(["other/app.js", "src/api.ts", "url.ts"]);
+    // The first is no regex at all, and fff takes `</` for a filter that matches no file.
+    expect(yield* search("*.ts !src/*")).toEqual({ matches: [], truncated: false });
+    expect(yield* search("</ *b")).toEqual({ matches: [], truncated: false });
+    expect((yield* search("src/l* a(")).regexFallbackError).toBeDefined();
+    expect((yield* search("https?://(")).regexFallbackError).toBeDefined();
     const invalid = yield* search("a.b(");
     expect(invalid.regexFallbackError).toBeDefined();
     expect(invalid.regexFallbackError).not.toContain("(?R");
@@ -610,13 +642,22 @@ it.live("finds plain whole-word phrase hits past the line preview", () =>
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-search-long-phrase-" });
+    yield* fileSystem.makeDirectory(path.join(cwd, "src/lib"), { recursive: true });
     yield* fileSystem.writeFileString(
-      path.join(cwd, "long.ts"),
-      `${" ".repeat(600)}user.id\n${" ".repeat(600)}user.idle\n${" ".repeat(600)}User.Id here\n`,
+      path.join(cwd, "src/lib/long.ts"),
+      ["user.id", "user.idle", "User.Id here", "run(0)", "à?", "xà?", "ü.ü", "xü.ü", "ü.üx"]
+        .map((text) => `${" ".repeat(600)}${text}\n`)
+        .concat("no\n", "no no\n")
+        .join(""),
     );
 
     const searchIndex = yield* WorkspaceSearchIndex.make(cwd, "content");
-    const search = (options: { wholeWord: boolean; caseSensitive: boolean }) =>
+    const search = (options: {
+      query?: string;
+      useRegex?: boolean;
+      wholeWord: boolean;
+      caseSensitive: boolean;
+    }) =>
       searchIndex
         .searchContents({ query: "user.id", limit: 10, useRegex: false, ...options })
         .pipe(Effect.map((result) => result.matches.map((match) => match.lineNumber)));
@@ -624,6 +665,17 @@ it.live("finds plain whole-word phrase hits past the line preview", () =>
     expect(yield* search({ wholeWord: false, caseSensitive: true })).toEqual([1, 2]);
     expect(yield* search({ wholeWord: true, caseSensitive: true })).toEqual([1]);
     expect(yield* search({ wholeWord: true, caseSensitive: false })).toEqual([1, 3]);
+    const regex = { useRegex: true, wholeWord: true, caseSensitive: false };
+    expect(yield* search({ query: String.raw`é|\.id`, ...regex })).toEqual([1, 3]);
+    expect(yield* search({ query: String.raw`é?\.id`, ...regex })).toEqual([1, 3]);
+    expect(yield* search({ query: "(à|run)", ...regex })).toEqual([4, 5]);
+    expect(yield* search({ query: "run(", ...regex })).toEqual([4]);
+    expect(yield* search({ query: String.raw`user\.id|no s*/*`, ...regex })).toEqual([
+      1, 3, 10, 11,
+    ]);
+    expect(yield* search({ query: "no s*/* no", ...regex })).toEqual([11]);
+    expect(yield* search({ query: "à?", ...regex, useRegex: false })).toEqual([5]);
+    expect(yield* search({ query: "ü.ü", ...regex })).toEqual([7]);
   }).pipe(Effect.scoped, Effect.provide(testLayer)),
 );
 
@@ -950,7 +1002,7 @@ it.live("fills missing shared ancestors even when a listed parent follows its ch
     );
     const finder = {
       destroy: () => undefined,
-      waitForIndexReady: async () => ({ ok: true, value: true }),
+      waitForScan: async () => ({ ok: true, value: true }),
       getScanProgressAsync: async () => ({ ok: true, value: { isScanning: false } }),
       watchAsync: async () => ({ ok: true, value: () => undefined }),
       directorySearchAsync: async () => ({ ok: true, value: { items: [] } }),
@@ -1150,7 +1202,7 @@ it.effect("rereads the folders that changed since the last symlink scan", () =>
     let emit: ((events: ReadonlyArray<WatchEvent>) => void) | undefined;
     const finder = {
       destroy: () => undefined,
-      waitForIndexReady: async () => ({ ok: true, value: true }),
+      waitForScan: async () => ({ ok: true, value: true }),
       getScanProgressAsync: async () => ({ ok: true, value: { isScanning: false } }),
       watchAsync: async (onBatch: (events: ReadonlyArray<WatchEvent>) => void) => {
         emit = onBatch;

@@ -302,7 +302,7 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
             Effect.map((result) => result.entries.map((entry) => entry.path)),
           );
 
-        for (const query of ["game/[i", "game/[id]"]) {
+        for (const query of ["game/[i", "game/[id]", String.raw`\[id]*`]) {
           expect(yield* search(query)).toContain("src/app/game/[id]/index.tsx");
         }
         expect(yield* search("foo{bar}.ts")).toContain("src/foo{bar}.ts");
@@ -312,8 +312,12 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
           "src/main.ts",
         ]);
         expect((yield* search("*.{ts}")).toSorted()).toEqual(["src/foo{bar}.ts", "src/main.ts"]);
+        expect(yield* search("*.{ts,tsx} *.md")).toEqual(["src/notes.md"]);
         expect(yield* search("src/{main}.ts")).toEqual(["src/main.ts"]);
+        expect((yield* search("**/{app,game}")).toSorted()).toEqual(["src/app", "src/app/game"]);
         expect(yield* search("src/{foo{bar},notes}.md")).toEqual(["src/notes.md"]);
+        expect(yield* search("src/{main,no}{,tes}.md{,x}")).toEqual(["src/notes.md"]);
+        expect(yield* search("src/notes{,.{old,new}}{.{a,b},}.md")).toEqual(["src/notes.md"]);
       }),
     );
 
@@ -350,20 +354,41 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
         yield* writeTextFile(cwd, "convex/UOoS-l/convex_local_storage/modules/data.json", "{}");
         yield* writeTextFile(cwd, ".git/info/exclude", "info-excluded.txt\n");
         yield* writeTextFile(cwd, "info-excluded.txt", "ignore me");
-        yield* writeTextFile(cwd, ".git/configured-excludes", "configured-excluded.txt\n");
+        yield* writeTextFile(
+          cwd,
+          ".git/configured-excludes",
+          "configured-excluded.txt\n.vscode/\n*.log\nconvex/\n",
+        );
         yield* git(cwd, ["config", "core.excludesFile", ".git/configured-excludes"]);
         yield* writeTextFile(cwd, "configured-excluded.txt", "ignore me");
+        yield* writeTextFile(cwd, ".vscode/private.json", "{}");
+        yield* writeTextFile(cwd, ".ignore", "hide.log\n");
+        // Git tracks these, although the excludes file names them.
+        const tracked = [".vscode/settings.json", "src/[u\u0308].log", "convex/b.log", "hide.log"];
+        for (const file of tracked) yield* writeTextFile(cwd, file, "{}");
+        yield* git(cwd, ["add", "--force", ...tracked]);
 
         const result = yield* searchWorkspaceEntries({ cwd, query: "", limit: 100 });
         const paths = result.entries.map((entry) => entry.path);
 
         expect(paths).toContain("src");
         expect(paths).toContain("src/keep.ts");
+        expect(paths).toContain(".vscode/settings.json");
+        expect(paths).toContain("src/[u\u0308].log");
+        expect(paths).not.toContain(".vscode/private.json");
+        expect(paths).not.toContain("hide.log");
         expect(paths).not.toContain("ignored.txt");
         expect(paths).not.toContain("info-excluded.txt");
         expect(paths).not.toContain("configured-excluded.txt");
         expect(paths.some((entryPath) => entryPath.startsWith(".convex/"))).toBe(false);
         expect(paths.some((entryPath) => entryPath.startsWith("convex/"))).toBe(false);
+
+        // Another one arrives later, as with a pull.
+        yield* writeTextFile(cwd, "src/new.log", "{}");
+        yield* git(cwd, ["add", "--force", "src/new.log"]);
+        yield* (yield* WorkspaceEntries.WorkspaceEntries).refresh(cwd);
+        const refreshed = yield* searchWorkspaceEntries({ cwd, query: "new.log", limit: 100 });
+        expect(refreshed.entries.map((entry) => entry.path)).toContain("src/new.log");
       }),
     );
 
@@ -372,6 +397,8 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
         const cwd = yield* makeTempDir({ prefix: "t3code-workspace-gitfile-" });
         const gitDirs = yield* makeTempDir({ prefix: "t3code-workspace-gitdirs-" });
         yield* git(cwd, ["init", `--separate-git-dir=${gitDirs}/root`]);
+        // Git records this for a submodule, and fff does not find the repository without it.
+        yield* git(cwd, ["config", "core.worktree", cwd]);
         yield* git(cwd, ["init", `--separate-git-dir=${gitDirs}/sub`, "vendor/sub"]);
         yield* writeTextFile(cwd, ".gitmodules", "");
         yield* writeTextFile(cwd, "vendor/sub/lib.ts", "export {};");
@@ -613,6 +640,9 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
           "src/nested-link.ts",
         ]);
         expect(yield* search("**/nested-link.ts")).toEqual(["src/nested-link.ts"]);
+        expect(yield* search("*.ts !*rc*")).toEqual(["index-link.ts"]);
+        expect(yield* search("src?index.ts")).toEqual(["src/index.ts"]);
+        expect(yield* search("s*c/")).toEqual(["src/index.ts"]);
         expect(yield* search("*.ts !/src/")).toEqual(["index-link.ts"]);
         expect(yield* search("*.{ts}")).toContain("index-link.ts");
         expect(yield* search("*.ts !src/nested-link.ts")).toEqual([

@@ -1,0 +1,108 @@
+# Does a larger page cache keep SQLite from reading the free list again for every page it moves?
+# Lives only on this side branch.
+name: database shrinking, larger page cache
+on:
+  push:
+    branches: [ci/database-shrinking-5]
+permissions:
+  contents: read
+concurrency:
+  group: database-shrinking-5
+  cancel-in-progress: true
+env:
+  PR_SHA: "564f085550eb8a5eb18be0072ad79eebee4cc317"
+  BASE_SHA: "570a2e82dc5521d1a65bb4177f838df5527671fe"
+  LOAD: "constant"
+jobs:
+  linux:
+    name: ${{ matrix.kind }} ${{ matrix.disk }}, ${{ matrix.size }} MB, machine ${{ matrix.machine }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { kind: "waits", disk: "no cap", size: 4000, machine: 1, ways: "new cache" }
+          - { kind: "waits", disk: "no cap", size: 4000, machine: 2, ways: "cache new" }
+          - { kind: "waits", disk: "no cap", size: 10000, machine: 1, ways: "new cache" }
+          - { kind: "waits", disk: "no cap", size: 10000, machine: 2, ways: "cache new" }
+          - { kind: "waits", disk: "500 IOPS", size: 4000, machine: 1, ways: "new cache warm" }
+          - { kind: "waits", disk: "500 IOPS", size: 4000, machine: 2, ways: "warm cache new" }
+          - { kind: "waits", disk: "500 IOPS", size: 4000, machine: 3, ways: "cache new warm" }
+          - { kind: "waits", disk: "3000 IOPS", size: 4000, machine: 1, ways: "new cache warm" }
+          - { kind: "waits", disk: "3000 IOPS", size: 4000, machine: 2, ways: "warm cache new" }
+          - { kind: "traced", disk: "no cap", size: 4000, machine: 1, ways: "new cache" }
+          - { kind: "all of it", disk: "no cap", size: 4000, machine: 1, ways: "new" }
+          - { kind: "all of it", disk: "no cap", size: 4000, machine: 2, ways: "cache" }
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { repository: pingdotgg/t3code, ref: "564f085550eb8a5eb18be0072ad79eebee4cc317", fetch-depth: 3 }
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { path: .scratch-ci }
+      - uses: ./.github/actions/setup-ci-deps
+        with: { install-args: "--filter t3...", save-pnpm-store: "false" }
+      - name: A database with most of it free
+        shell: bash
+        run: |
+          which strace || (sudo apt-get update -qq && sudo apt-get install -y -qq strace) > /dev/null; strace --version | head -1
+          cd apps/server
+          cp ../../.scratch-ci/scripts/shrink.mjs ../../.scratch-ci/scripts/batches.py .
+          mkdir -p "$RUNNER_TEMP/full"; df -h "$RUNNER_TEMP" | tail -1; free -m | sed -n 2p
+          node shrink.mjs build "$RUNNER_TEMP/full" ${{ matrix.size }} 2>&1 | tail -1
+      - name: Measure
+        shell: bash
+        env: { DISK: "${{ matrix.disk }}", MACHINE: "${{ matrix.machine }}", KIND: "${{ matrix.kind }}", WAYS: "${{ matrix.ways }}" }
+        run: |
+          cd apps/server
+          DATA="$RUNNER_TEMP/bench"; NODE="$(command -v node)"
+          case "$DISK" in "3000 IOPS") LIMIT="3000 125" ;; "500 IOPS") LIMIT="500 60" ;; *) LIMIT="" ;; esac
+          on_disk() {
+            if [ -z "$LIMIT" ]; then "$@"; return; fi
+            set -- env "PATH=$PATH" "HOME=$HOME" "LOAD=$LOAD" "DISK=$DISK" "$@"
+            sudo systemd-run --quiet --scope --uid="$(id -u)" --gid="$(id -g)" -p MemoryAccounting=yes -p IOAccounting=yes \
+              -p "IOReadIOPSMax=$RUNNER_TEMP ${LIMIT% *}" -p "IOWriteIOPSMax=$RUNNER_TEMP ${LIMIT% *}" -p "IOReadBandwidthMax=$RUNNER_TEMP ${LIMIT#* }M" -p "IOWriteBandwidthMax=$RUNNER_TEMP ${LIMIT#* }M" "$@"
+          }
+          fresh() { rm -rf "$DATA"; cp -r "$RUNNER_TEMP/full" "$DATA"; sync; echo 3 | sudo tee /proc/sys/vm/drop_caches > /dev/null; }
+          echo "=== rows"
+          for way in $WAYS; do
+            fresh
+            case "$KIND" in
+              waits) on_disk "$NODE" shrink.mjs run "$DATA" "$way" 100 2>&1 | tail -2 ;;
+              traced)
+                export BATCHES="$RUNNER_TEMP/batches.json"
+                strace -f -y -ttt -T --seccomp-bpf -e trace=pread64,pwrite64,fsync,fdatasync,ftruncate -o "$RUNNER_TEMP/trace.txt" "$NODE" shrink.mjs run "$DATA" "$way" 40 2>&1 | tail -2
+                python3 batches.py "$RUNNER_TEMP/trace.txt" "$BATCHES"; echo ;;
+              *) "$NODE" shrink.mjs all "$DATA" "$way" 2400 2>&1 | tail -2 ;;
+            esac
+          done
+
+  windows:
+    name: Windows, machine ${{ matrix.machine }}
+    runs-on: windows-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { machine: 1, ways: "new cache" }
+          - { machine: 2, ways: "cache new" }
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { repository: pingdotgg/t3code, ref: "564f085550eb8a5eb18be0072ad79eebee4cc317", fetch-depth: 3 }
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { path: .scratch-ci }
+      - uses: ./.github/actions/setup-ci-deps
+        with: { install-args: "--filter t3...", save-pnpm-store: "false" }
+      - name: Measure
+        shell: bash
+        env: { DISK: "Windows", MACHINE: "${{ matrix.machine }}", WAYS: "${{ matrix.ways }}" }
+        run: |
+          cd apps/server
+          cp ../../.scratch-ci/scripts/shrink.mjs .
+          TEMP_DIR="$(cygpath -m "$RUNNER_TEMP")"; mkdir -p "$TEMP_DIR/full"
+          node shrink.mjs build "$TEMP_DIR/full" 4000 2>&1 | tail -1
+          echo "=== rows"
+          for way in $WAYS; do
+            rm -rf "$TEMP_DIR/bench"; cp -r "$TEMP_DIR/full" "$TEMP_DIR/bench"
+            node shrink.mjs run "$TEMP_DIR/bench" "$way" 100 2>&1 | tail -2
+          done

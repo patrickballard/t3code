@@ -1,0 +1,72 @@
+# A reused request ID on delegate_task, before and after the fix. Lives only on this side branch.
+name: Delegate key
+on:
+  push:
+    branches: [ci/delegate-key]
+permissions:
+  contents: read
+concurrency:
+  group: delegate-key
+  cancel-in-progress: true
+env:
+  HEAD_SHA: "fa7a64f036774c83b9fc430ab23c54a72fb1cbd0"
+  BASE_SHA: "057c693a9c636ca81c97a59ecbd5fd695e645873"
+jobs:
+  changed:
+    name: check changed
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { ref: "fa7a64f036774c83b9fc430ab23c54a72fb1cbd0", fetch-depth: 2 }
+      - uses: ./.github/actions/setup-ci-deps
+        with: { save-pnpm-store: "false" }
+      - run: vp run check:changed --compact "$BASE_SHA"
+
+  tests:
+    name: delegation tests, main and fix
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { ref: "fa7a64f036774c83b9fc430ab23c54a72fb1cbd0", fetch-depth: 2 }
+      - uses: ./.github/actions/setup-ci-deps
+        with: { save-pnpm-store: "false" }
+      - name: With the fix
+        working-directory: apps/server
+        run: vp test run src/mcp src/peer
+      - name: On main all three changed tests fail
+        working-directory: apps/server
+        run: |
+          for f in mcp/OrchestratorMcpService.ts peer/RemoteDelegation.ts; do git show "$BASE_SHA:apps/server/src/$f" > "src/$f"; done
+          if vp test run src/mcp/OrchestratorMcpService.test.ts -t "delegation cancelled mid-wait"; then echo "::error::local test passes on main"; exit 1; fi
+          for name in "same key from another provider session or environment" "wakes the laptop's parent when it ends there"; do
+            if vp test run src/peer/RemoteDelegation.test.ts -t "$name"; then echo "::error::remote test passes on main"; exit 1; fi
+          done
+
+  scenario:
+    name: real app, main and fix
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { ref: "fa7a64f036774c83b9fc430ab23c54a72fb1cbd0", fetch-depth: 2 }
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { path: .scratch-ci }
+      - uses: ./.github/actions/setup-ci-deps
+        with: { save-pnpm-store: "false" }
+      - run: npm install --global @anthropic-ai/claude-code@2.1.357 && claude --version
+      - run: node_modules/.bin/e2e-web install chromium --with-deps
+        working-directory: scripts
+      - run: mv .scratch-ci/delegate-key-names-one-task.e2e.ts .scratch-ci/delegate-model.ts scripts/scenarios/ && rm -rf .scratch-ci
+      - name: Fails on main, passes with the fix
+        run: vp run scenarios:prove scripts/scenarios/delegate-key-names-one-task.e2e.ts --base "$BASE_SHA"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: real-app
+          path: scripts/.e2e/
+          include-hidden-files: true
+          retention-days: 7
+      - if: always()
+        run: cat scripts/.e2e/prove/proof.md || true

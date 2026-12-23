@@ -1,0 +1,118 @@
+# Checks for the one-word search fix, on GitHub's machines. Lives only on this side branch.
+name: one word search checks
+on:
+  push:
+    branches: [ci/one-word-search]
+permissions:
+  contents: read
+concurrency:
+  group: one-word-search
+  cancel-in-progress: true
+env:
+  HEAD_SHA: "844af6f432322755186ce216ce151c827e75394c"
+  BASE_SHA: "488ae8cf052a15683865b2d3702ca4f468128b21"
+  FILE: apps/server/src/workspace/WorkspaceSearchIndex.ts
+jobs:
+  changed:
+    name: check changed
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { ref: "844af6f432322755186ce216ce151c827e75394c", fetch-depth: 8 }
+      - uses: ./.github/actions/setup-ci-deps
+      - run: vp run check:changed --compact "$BASE_SHA"
+
+  search:
+    name: tests and counts, ${{ matrix.side }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [main, fix]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { ref: "844af6f432322755186ce216ce151c827e75394c", fetch-depth: 8 }
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { path: .scratch-ci }
+      - run: mv .scratch-ci "$RUNNER_TEMP/scratch"
+      - uses: ./.github/actions/setup-ci-deps
+        with: { save-pnpm-store: "false" }
+      - name: Main's code, with the tests of the fix
+        if: matrix.side == 'main'
+        run: git checkout "$BASE_SHA" -- "$FILE" && git status --short
+      - name: Workspace tests
+        id: tests
+        continue-on-error: ${{ matrix.side == 'main' }}
+        working-directory: apps/server
+        run: vp test run src/workspace
+      - name: Count single words in this repository
+        working-directory: apps/server
+        run: |
+          cp "$RUNNER_TEMP/scratch/one-word-counts.mjs" .scratch-counts.mjs
+          node .scratch-counts.mjs "$GITHUB_WORKSPACE" "$RUNNER_TEMP/scratch/words.json"
+          rm .scratch-counts.mjs
+      - name: Speed of single words in this repository
+        working-directory: apps/server
+        run: |
+          cp "$RUNNER_TEMP/scratch/one-word-speed.mjs" .scratch-speed.mjs
+          node .scratch-speed.mjs "$GITHUB_WORKSPACE" "$RUNNER_TEMP/scratch/words.json"
+          rm .scratch-speed.mjs
+      - name: Random single words, against a plain scan
+        working-directory: apps/server
+        run: |
+          git clone -q --no-checkout "file://$GITHUB_WORKSPACE" "$RUNNER_TEMP/project"
+          git -C "$RUNNER_TEMP/project" sparse-checkout set --no-cone '/*' '!/.repos/'
+          git -C "$RUNNER_TEMP/project" checkout -q
+          cp "$RUNNER_TEMP/scratch/one-word-random.mjs" .scratch-random.mjs
+          for seed in 101 102 103; do
+            (timeout 900 node .scratch-random.mjs "$RUNNER_TEMP/project" $seed 300 > "$RUNNER_TEMP/random-$seed.txt" 2>&1 || echo "seed $seed was cut short" >> "$RUNNER_TEMP/random-$seed.txt") &
+          done
+          wait
+          cat "$RUNNER_TEMP"/random-*.txt
+          rm .scratch-random.mjs
+
+  scenario:
+    name: real app, main and fix
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { ref: "844af6f432322755186ce216ce151c827e75394c", fetch-depth: 8 }
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { path: .scratch-ci }
+      - uses: ./.github/actions/setup-ci-deps
+        with: { save-pnpm-store: "false" }
+      - run: node_modules/.bin/e2e-web install chromium --with-deps
+        working-directory: scripts
+      - run: mv .scratch-ci/one-word-file-search-lists-every-match.e2e.ts scripts/scenarios/ && rm -rf .scratch-ci
+      - name: Fails on main, passes with the fix
+        run: vp run scenarios:prove scripts/scenarios/one-word-file-search-lists-every-match.e2e.ts --base "$BASE_SHA"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: real-app
+          path: scripts/.e2e/
+          include-hidden-files: true
+          retention-days: 7
+      - if: always()
+        run: cat scripts/.e2e/prove/proof.md || true
+
+  windows:
+    name: search tests on Windows
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: "844af6f432322755186ce216ce151c827e75394c"
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+      - uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+        with: { node-version-file: package.json, cache: false, run-install: false }
+      - run: vp install --filter t3...
+      - run: vp test run src/workspace/WorkspaceEntries.test.ts src/workspace/WorkspaceSearchIndex.test.ts
+        working-directory: apps/server

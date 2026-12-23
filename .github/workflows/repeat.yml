@@ -1,0 +1,26 @@
+# Repeats the file search tests under load. Lives only on this side branch.
+name: search tests, repeated
+on:
+  push:
+    branches: [ci/search-index-repeat]
+permissions:
+  contents: read
+jobs:
+  repeat:
+    name: search tests, 60 times under load
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { ref: "e75d768a57150d2203da22c92be51f25e0952d1b", fetch-depth: 2 }
+      - uses: ./.github/actions/setup-ci-deps
+        with: { install-args: "--filter t3...", save-pnpm-store: "false" }
+      - name: Four at once, fifteen times
+        working-directory: apps/server
+        shell: bash
+        run: |
+          one() { for i in $(seq 1 15); do vp test run src/workspace/WorkspaceSearchIndex.test.ts src/workspace/WorkspaceEntries.test.ts --maxWorkers=1 > "$RUNNER_TEMP/repeat.$1.$i" 2>&1 || echo "failed: $1 $i"; done; }
+          one a & one b & one c & one d & wait
+          for f in "$RUNNER_TEMP"/repeat.*; do sed -i 's/\x1b\[[0-9;]*m//g' "$f"; done
+          cat "$RUNNER_TEMP"/repeat.* | grep "Tests  " | sort | uniq -c
+          if grep -q "FAIL" "$RUNNER_TEMP"/repeat.*; then grep -h -A25 "FAIL" "$RUNNER_TEMP"/repeat.* | head -120; exit 1; fi

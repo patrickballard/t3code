@@ -1,0 +1,40 @@
+# One-word searches in files on main, with each fix and with both. Lives only on this side branch.
+name: one-word searches
+on:
+  push:
+    branches: [ci/search-index-counts]
+permissions:
+  contents: read
+concurrency:
+  group: search-index-counts
+  cancel-in-progress: true
+env:
+  BASE_SHA: "488ae8cf052a15683865b2d3702ca4f468128b21"
+  HEAD_SHA: "0b2837759f2ad771e4c54f9745a6e4fe4a220316"
+  ONE_SHA: "751af3a7f5c96b8dd95e32003e8589906d982c2c"
+jobs:
+  counts:
+    name: one-word searches, main, search fix, both fixes
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { ref: "0b2837759f2ad771e4c54f9745a6e4fe4a220316", fetch-depth: 2 }
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { path: .scratch-ci }
+      - uses: ./.github/actions/setup-ci-deps
+        with: { install-args: "--filter t3...", save-pnpm-store: "false" }
+      - name: Set up the other three versions
+        shell: bash
+        run: |
+          git fetch -q --depth 1 origin "$BASE_SHA"
+          git worktree add -q --detach "$RUNNER_TEMP/main" "$BASE_SHA"; git worktree add -q --detach "$RUNNER_TEMP/one" "$ONE_SHA"
+          for side in main one; do (cd "$RUNNER_TEMP/$side" && vp install --filter t3... > "$RUNNER_TEMP/install-$side.log" 2>&1 || { tail -40 "$RUNNER_TEMP/install-$side.log"; exit 1; }); done
+          ln -s "$GITHUB_WORKSPACE" "$RUNNER_TEMP/fix"
+          git clone -q "file://$GITHUB_WORKSPACE" "$RUNNER_TEMP/project"; git -C "$RUNNER_TEMP/project" checkout -q --detach "$HEAD_SHA^"; git -C "$RUNNER_TEMP/project" log -1 --format=%H
+          for side in main one fix; do cp .scratch-ci/scripts/run-list.mjs "$RUNNER_TEMP/$side/apps/server/"; done
+      - name: Counts, limit 2,000
+        shell: bash
+        run: |
+          for side in main one fix; do (cd "$RUNNER_TEMP/$side/apps/server" && node run-list.mjs contents "$RUNNER_TEMP/project" "$GITHUB_WORKSPACE/.scratch-ci/scripts/one.json" "$RUNNER_TEMP/one.$side.json" 2000); done
+          node .scratch-ci/scripts/print-one.mjs "$RUNNER_TEMP/project" main="$RUNNER_TEMP/one.main.json" one="$RUNNER_TEMP/one.one.json" fix="$RUNNER_TEMP/one.fix.json"

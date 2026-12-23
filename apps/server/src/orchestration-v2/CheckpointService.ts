@@ -2,18 +2,20 @@ import {
   CheckpointId,
   CheckpointRef,
   CheckpointScopeId,
-  isOrchestrationV2WorkActive,
   NodeId,
+  ProviderThreadId,
+  RunId,
+  ThreadId,
+  type ProjectId,
+  type TurnItemId,
+} from "@t3tools/contracts/baseSchemas";
+import {
+  isOrchestrationV2WorkActive,
   OrchestrationV2Checkpoint,
   OrchestrationV2CheckpointScope,
   type OrchestrationV2AppThread,
   type OrchestrationV2TurnItem,
-  type ProjectId,
-  ProviderThreadId,
-  RunId,
-  ThreadId,
-  type TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import { EXECUTION_TURN_ITEM_TYPES } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Cache from "effect/Cache";
 import type * as Cause from "effect/Cause";

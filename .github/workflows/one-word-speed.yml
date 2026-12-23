@@ -1,0 +1,40 @@
+# Times both versions of the one-word search on the same machine. Lives only on this side branch.
+name: one word search speed
+on:
+  push:
+    branches: [ci/one-word-speed]
+permissions:
+  contents: read
+env:
+  HEAD_SHA: "844af6f432322755186ce216ce151c827e75394c"
+  BASE_SHA: "488ae8cf052a15683865b2d3702ca4f468128b21"
+  FILE: apps/server/src/workspace/WorkspaceSearchIndex.ts
+jobs:
+  speed:
+    name: main and fix on one machine, ${{ matrix.machine }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { machine: 1, order: "main fix fix main" }
+          - { machine: 2, order: "fix main main fix" }
+          - { machine: 3, order: "main fix fix main" }
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { ref: "844af6f432322755186ce216ce151c827e75394c", fetch-depth: 8 }
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { path: .scratch-ci }
+      - run: mv .scratch-ci "$RUNNER_TEMP/scratch"
+      - uses: ./.github/actions/setup-ci-deps
+        with: { install-args: "--filter t3...", save-pnpm-store: "false" }
+      - name: Median of 21 searches each, 500 results at most
+        working-directory: apps/server
+        run: |
+          git clone -q "file://$GITHUB_WORKSPACE" "$RUNNER_TEMP/project"
+          cp "$RUNNER_TEMP/scratch/one-word-speed.mjs" .scratch-speed.mjs
+          for side in ${{ matrix.order }}; do
+            git -C "$GITHUB_WORKSPACE" checkout -q "$([ $side = main ] && echo "$BASE_SHA" || echo "$HEAD_SHA")" -- "$FILE"
+            echo "=== $side"; node .scratch-speed.mjs "$RUNNER_TEMP/project" "$RUNNER_TEMP/scratch/words.json"
+          done

@@ -200,6 +200,9 @@ const selectCwdPath = createTranscriptJsonSelector(
   }),
 );
 const decodeCodexTurnMetadata = Schema.decodeUnknownOption(CodexTurnMetadata);
+const decodeCodexContentKinds = Schema.decodeUnknownOption(
+  Schema.Struct({ content_item_kinds: Schema.Array(Schema.String) }),
+);
 export const decodeImportedTranscriptPayload = Schema.decodeUnknownOption(
   Schema.Struct({
     cwd: Schema.optional(Schema.String),
@@ -605,6 +608,21 @@ function piRequestText(text: string): string {
 // recognizes it by the opening tag alone: the output may contain the closing one.
 const CODEX_SHELL_COMMAND = /^\s*<user_shell_command>/;
 
+// Codex records its own context, such as AGENTS.md, as user messages too, and labels each part.
+// These labels mark parts that it doesn't count as user messages itself: see its
+// CONTEXTUAL_USER_FRAGMENT_MATCHERS. Goals and `!` commands are on that list too, but they can
+// hold typed text.
+const CODEX_CONTEXT_PART =
+  /^(?:agents_md\.instructions|environments\.environment_context|skills\.selected_skill_instructions|plugins\.recommendations|additional_content\..+|multi_agent\.subagent_notification|generic\.turn_aborted)$/;
+
+const isCodexContext = (payload: NonNullable<DecodedTranscriptRecord["payload"]>) =>
+  Option.exists(
+    decodeCodexContentKinds(payload.internal_chat_message_metadata_passthrough),
+    ({ content_item_kinds: kinds }) =>
+      kinds.length === payload.content?.length &&
+      kinds.every((kind) => CODEX_CONTEXT_PART.test(kind)),
+  );
+
 function deriveTitle(source: AgentSessionSource, text: string): string | undefined {
   if (source === "codex" && CODEX_SHELL_COMMAND.test(text)) return undefined;
   const request = (
@@ -701,6 +719,7 @@ function parseAgentSessionRecords(
   let firstUserMessage:
     | (AgentSessionThreadMessage & { readonly codexResponseUser: boolean })
     | undefined;
+  let hasTypedCodexText = false;
   const canonicalCodexResponseUserIndices = new Set<number>();
   let canonicalUserTextsInTurn = new Set<string>();
   let responseUsersInTurn: Array<{
@@ -746,6 +765,7 @@ function parseAgentSessionRecords(
       ) {
         const turnId = codexTurnId(record.payload.internal_chat_message_metadata_passthrough);
         const text = extractText(record.payload.content);
+        hasTypedCodexText ||= text.trim().length > 0 && !isCodexContext(record.payload);
         if (turnId !== null && text.length > 0) {
           responseUsersInTurn.push({ index: recordIndex, turnId, text: text.trim() });
         }
@@ -873,6 +893,10 @@ function parseAgentSessionRecords(
       continue;
     }
     if (record.payload.role === "user" && hasMatchingCodexEventInTurn(extractedText)) {
+      continue;
+    }
+    // A session without any typed text still opens with its context.
+    if (record.payload.role === "user" && hasTypedCodexText && isCodexContext(record.payload)) {
       continue;
     }
     retainMessage({

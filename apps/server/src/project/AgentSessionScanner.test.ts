@@ -1524,8 +1524,28 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
         const workspace = yield* makeTempDir("t3code-workspace-");
         const threadId = "019a0000-0000-7000-8000-000000000001";
         const rolloutId = "019a0000-0000-7000-8000-000000000002";
+        const userRecord = (...parts: ReadonlyArray<readonly [kind: string, text: string]>) =>
+          encodeTranscriptRecord({
+            type: "response_item",
+            payload: {
+              type: "message",
+              role: "user",
+              internal_chat_message_metadata_passthrough: {
+                content_item_kinds: parts.map(([kind]) => kind),
+              },
+              content: parts.map(([, text]) => ({ type: "input_text", text })),
+            },
+          });
+        // Codex writes no user_message events in paginated history, but it labels each part.
         const prompt = (message: string) =>
-          encodeTranscriptRecord({ type: "event_msg", payload: { type: "user_message", message } });
+          [
+            userRecord(
+              ["agents_md.instructions", "# AGENTS.md instructions"],
+              ["environments.environment_context", "<environment_context></environment_context>"],
+            ),
+            userRecord(["user.text", message]),
+          ].join("\n");
+        const shellCommand = "<user_shell_command>ls</user_shell_command>";
         const baseHistory = [
           encodeTranscriptRecord({
             type: "session_meta",
@@ -1571,12 +1591,13 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
                 history_mode: "paginated",
                 history_base: {
                   thread_id: threadId,
-                  end_ordinal_exclusive: 3,
+                  end_ordinal_exclusive: 4,
                   end_byte_offset: Buffer.byteLength(baseHistory),
                 },
               },
             }),
             prompt("Latest request"),
+            userRecord(["shell.user_command", shellCommand]),
           ].join("\n"),
           mtimeMs: nowMs,
         });
@@ -1588,7 +1609,7 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
         });
 
         expect(threads.map((thread) => thread.messages.map((message) => message.text))).toEqual([
-          ["Earlier request", "Earlier reply", "Latest request"],
+          ["Earlier request", "Earlier reply", "Latest request", shellCommand],
         ]);
       }),
     );

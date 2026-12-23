@@ -5439,6 +5439,55 @@ describe("ClaudeAdapter MCP apps, startup status & elicitations", () => {
       readOnly: true,
     },
     {
+      case: "rules for other tools and servers",
+      rules: [
+        { behavior: "ask", rule: "mcp__probe_server__delete_*" },
+        { behavior: "deny", rule: "mcp__docs" },
+        { behavior: "deny", rule: "mcp__buildkite__create_build" },
+        { behavior: "deny", rule: "mcp__*__read_*" },
+        { behavior: "deny", rule: "Web*" },
+        { behavior: "deny", rule: "(rm -rf *)" },
+      ],
+      called: true,
+      readOnly: true,
+    },
+    {
+      case: "a deny rule for this tool under another server name",
+      rules: [{ behavior: "deny", rule: "mcp__weather__team__*fresh_*" }],
+      called: false,
+      readOnly: false,
+    },
+    {
+      case: "a deny rule for a server Claude doesn't report",
+      rules: [{ behavior: "deny", rule: "mcp__weather" }],
+      called: false,
+      readOnly: false,
+    },
+    {
+      case: "a deny rule for the whole server",
+      rules: [{ behavior: "deny", rule: "mcp__probe_server" }],
+      called: false,
+      readOnly: false,
+    },
+    {
+      case: "a deny rule for every tool",
+      rules: [{ behavior: "deny", rule: "*" }],
+      called: false,
+      readOnly: false,
+    },
+    {
+      case: "a deny rule for one argument",
+      rules: [{ behavior: "deny", rule: "mcp__probe_server__refresh_Weather(city:Oslo)" }],
+      called: false,
+      readOnly: false,
+    },
+    {
+      case: "a deny rule under a plugin's name in another letter case",
+      rules: [{ behavior: "deny", rule: "mcp__plugin_*_probe__Refresh_Weather" }],
+      called: false,
+      readOnly: false,
+    },
+    {
       case: "unreadable permission rules (fail closed)",
       rules: "unreadable",
       called: false,
@@ -5446,9 +5495,11 @@ describe("ClaudeAdapter MCP apps, startup status & elicitations", () => {
     },
   ] as const)("applies Claude's permission rules to MCP app calls with $case", (row) =>
     Effect.gen(function* () {
+      const tool = { ...PROBE_SERVER_STATUS.tools[1]!, name: "refresh_Weather" };
       const { h, mcpRequests } = yield* runMcpAppTurn({
         mcpServerStatus: Effect.succeed([
-          { ...PROBE_SERVER_STATUS, tools: [PROBE_SERVER_STATUS.tools[1]!] },
+          { ...PROBE_SERVER_STATUS, tools: [tool] },
+          { name: "docs", status: "connected", tools: [] },
         ]),
         listPermissionRules:
           row.rules === "unreadable"
@@ -5463,7 +5514,7 @@ describe("ClaudeAdapter MCP apps, startup status & elicitations", () => {
         row.readOnly ? { readOnlyHint: true, destructiveHint: false } : { destructiveHint: false },
       );
       const exit = yield* Effect.exit(
-        mcpApps.callTool({ ...target, tool: "refresh_weather", arguments: {} }),
+        mcpApps.callTool({ ...target, tool: tool.name, arguments: {} }),
       );
       assert.equal(Exit.isSuccess(exit), row.called);
       assert.equal(

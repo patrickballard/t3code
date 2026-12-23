@@ -1,0 +1,337 @@
+# Checks for the file search fix, on GitHub's machines. Lives only on this side branch.
+name: search index checks
+on:
+  push:
+    branches: [ci/search-index-reads]
+permissions:
+  contents: read
+concurrency:
+  group: search-index
+  cancel-in-progress: true
+env:
+  HEAD_SHA: "6794305ce5ab40587a72b1cd2d364296e794c0fd"
+  BASE_SHA: "694b469943c584c20d4600180837c426cd016e8a"
+jobs:
+  changed:
+    name: check changed
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { ref: "6794305ce5ab40587a72b1cd2d364296e794c0fd", fetch-depth: 2 }
+      - uses: ./.github/actions/setup-ci-deps
+      - run: vp run check:changed --compact "$BASE_SHA"
+      - run: vp test run src/workspace
+        working-directory: apps/server
+
+  measure:
+    name: reads and waits, machine ${{ matrix.machine }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { machine: 1, order: "main update fix fix update main" }
+          - { machine: 2, order: "fix main update update main fix" }
+          - { machine: 3, order: "update fix main main fix update" }
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { ref: "6794305ce5ab40587a72b1cd2d364296e794c0fd", fetch-depth: 2 }
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { path: .scratch-ci }
+      - uses: ./.github/actions/setup-ci-deps
+        with: { install-args: "--filter t3...", save-pnpm-store: "false" }
+      - name: Main, and main with only the library update
+        shell: bash
+        run: |
+          git worktree add -q --detach "$RUNNER_TEMP/main" "$BASE_SHA"
+          git worktree add -q --detach "$RUNNER_TEMP/update" "$HEAD_SHA"
+          git -C "$RUNNER_TEMP/update" checkout -q "$BASE_SHA" -- apps/server/src/workspace/WorkspaceSearchIndex.ts
+          for side in main update; do (cd "$RUNNER_TEMP/$side" && vp install --filter t3... > "$RUNNER_TEMP/install-$side.log" 2>&1 || { tail -40 "$RUNNER_TEMP/install-$side.log"; exit 1; }); done
+          ln -s "$GITHUB_WORKSPACE" "$RUNNER_TEMP/fix"
+          for side in main update fix; do echo "$side $(node -p "require('$RUNNER_TEMP/$side/apps/server/node_modules/@ff-labs/fff-node/package.json').version") $(git -C "$RUNNER_TEMP/$side" diff --stat "$BASE_SHA" -- apps/server/src/workspace/WorkspaceSearchIndex.ts | tail -1)"; done
+          for side in main update fix; do cp "$GITHUB_WORKSPACE"/.scratch-ci/scripts/*.mjs "$RUNNER_TEMP/$side/apps/server/"; done
+          git -c advice.detachedHead=false clone -q "file://$GITHUB_WORKSPACE" "$RUNNER_TEMP/project"; git -C "$RUNNER_TEMP/project" ls-files | wc -l
+      - name: This repository as the project
+        shell: bash
+        env: { DROP_CACHES: "1", CONTENTS: "1", PROJECT: "this repository" }
+        run: |
+          for side in ${{ matrix.order }}; do (cd "$RUNNER_TEMP/$side/apps/server" && node search-reads.mjs "$RUNNER_TEMP/project" "$side" | tee -a "$RUNNER_TEMP/results.jsonl" | grep -v '"search again"'); done
+      - name: Whole words and regexes in search in files
+        shell: bash
+        run: |
+          for side in $(echo ${{ matrix.order }} | cut -d' ' -f1-3); do (cd "$RUNNER_TEMP/$side/apps/server" && node whole-words.mjs "$RUNNER_TEMP/project" "$side" >> "$RUNNER_TEMP/results.jsonl"); done
+      - name: 100,000 text files of 4 KB as the project
+        shell: bash
+        env: { DROP_CACHES: "1", PROJECT: "100,000 small files" }
+        run: |
+          node -e '
+            const fs = require("fs"), root = process.argv[1], text = "a line of ordinary text\n".repeat(170);
+            for (let d = 0; d < 1000; d++) { fs.mkdirSync(root + "/d" + d, { recursive: true }); for (let f = 0; f < 100; f++) fs.writeFileSync(root + "/d" + d + "/f" + f + ".txt", text); }' "$RUNNER_TEMP/many"
+          git -C "$RUNNER_TEMP/many" init -q
+          for side in $(echo ${{ matrix.order }} | cut -d' ' -f1-3); do (cd "$RUNNER_TEMP/$side/apps/server" && node search-reads.mjs "$RUNNER_TEMP/many" "$side" | tee -a "$RUNNER_TEMP/results.jsonl" | grep -v '"search again"'); done
+      - name: Medians
+        if: always()
+        shell: bash
+        run: node .scratch-ci/scripts/summary.mjs "$RUNNER_TEMP/results.jsonl"; echo "=== raw"; cat "$RUNNER_TEMP/results.jsonl"
+
+  photos:
+    name: a folder of 1,500 photos, machine ${{ matrix.machine }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { machine: 1, order: "main fix" }
+          - { machine: 2, order: "fix main" }
+          - { machine: 3, order: "main fix" }
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { ref: "6794305ce5ab40587a72b1cd2d364296e794c0fd", fetch-depth: 2 }
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { path: .scratch-ci }
+      - uses: ./.github/actions/setup-ci-deps
+        with: { install-args: "--filter t3...", save-pnpm-store: "false" }
+      - name: Main, and the photos
+        shell: bash
+        run: |
+          git worktree add -q --detach "$RUNNER_TEMP/main" "$BASE_SHA"
+          (cd "$RUNNER_TEMP/main" && vp install --filter t3... > "$RUNNER_TEMP/install-main.log" 2>&1 || { tail -40 "$RUNNER_TEMP/install-main.log"; exit 1; })
+          ln -s "$GITHUB_WORKSPACE" "$RUNNER_TEMP/fix"
+          for side in main fix; do echo "$side $(node -p "require('$RUNNER_TEMP/$side/apps/server/node_modules/@ff-labs/fff-node/package.json').version")"; cp "$GITHUB_WORKSPACE"/.scratch-ci/scripts/search-reads.mjs "$RUNNER_TEMP/$side/apps/server/"; done
+          df -h "$RUNNER_TEMP" | tail -1; node .scratch-ci/scripts/photos.mjs "$RUNNER_TEMP/photos"; du -sh "$RUNNER_TEMP/photos"; df -h "$RUNNER_TEMP" | tail -1
+      - name: Reads and waits
+        shell: bash
+        env: { DROP_CACHES: "1", PROJECT: "1,500 photos, 6 GB" }
+        run: |
+          for side in ${{ matrix.order }}; do (cd "$RUNNER_TEMP/$side/apps/server" && node search-reads.mjs "$RUNNER_TEMP/photos" "$side" | tee -a "$RUNNER_TEMP/results.jsonl" | grep -v '"search again"'); done
+      - name: Medians
+        if: always()
+        shell: bash
+        run: node .scratch-ci/scripts/summary.mjs "$RUNNER_TEMP/results.jsonl"; echo "=== raw"; cat "$RUNNER_TEMP/results.jsonl"
+
+  answers:
+    name: same answers, ${{ matrix.part }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [search in files, long lines and other letters, file names 1, file names 2, search in files with file filters, regexes from real lines, one-word regexes, order of file names, files that exclude files name, odd searches in files, odd file searches]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { ref: "6794305ce5ab40587a72b1cd2d364296e794c0fd", fetch-depth: 2 }
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { path: .scratch-ci }
+      - uses: ./.github/actions/setup-ci-deps
+        with: { install-args: "--filter t3...", save-pnpm-store: "false" }
+      - name: Set up main and the project
+        shell: bash
+        run: |
+          git worktree add -q --detach "$RUNNER_TEMP/main" "$BASE_SHA"
+          (cd "$RUNNER_TEMP/main" && vp install --filter t3... | tail -3)
+          ln -s "$GITHUB_WORKSPACE" "$RUNNER_TEMP/fix"
+          for side in main fix; do cp "$GITHUB_WORKSPACE"/.scratch-ci/scripts/*.mjs "$RUNNER_TEMP/$side/apps/server/"; done
+          git clone -q "file://$GITHUB_WORKSPACE" "$RUNNER_TEMP/project"
+          # A global gitignore like people have. It names files that this repository tracks.
+          printf '%s\n' .DS_Store .idea/ .vscode/ '*.log' '*.swp' .env '.env.*' .claude/ CLAUDE.md dist/ build/ 'house/' 'star/*' > "$RUNNER_TEMP/gitignore_global"
+          git config --global core.excludesFile "$RUNNER_TEMP/gitignore_global"
+          echo "tracked, but in the global gitignore: $(git -C "$RUNNER_TEMP/project" ls-files -ci --exclude-standard --no-exclude-per-directory | wc -l) files"
+      - name: Files that Git tracks although an exclude file names them
+        if: matrix.part == 'files that exclude files name'
+        shell: bash
+        run: |
+          git clone -q --no-checkout "file://$GITHUB_WORKSPACE" "$RUNNER_TEMP/small"
+          git -C "$RUNNER_TEMP/small" sparse-checkout set --no-cone '/*' '!/.repos/'; git -C "$RUNNER_TEMP/small" checkout -q
+          bash .scratch-ci/scripts/exclude-layouts.sh "$RUNNER_TEMP/layouts"
+          for side in main fix; do (cd "$RUNNER_TEMP/$side/apps/server" && node whole-lists.mjs "$RUNNER_TEMP/lists.$side.json" "$RUNNER_TEMP/small" "$RUNNER_TEMP/project" "$RUNNER_TEMP"/layouts/*); done
+          node .scratch-ci/scripts/compare-whole-lists.mjs "$RUNNER_TEMP/lists.main.json" "$RUNNER_TEMP/lists.fix.json"
+      - name: Random odd searches in a small project of odd lines, long ones too
+        if: matrix.part == 'odd searches in files'
+        shell: bash
+        run: |
+          (cd "$RUNNER_TEMP/main/apps/server" && node odd-queries.mjs "$RUNNER_TEMP/odd" "$RUNNER_TEMP/odd.first.json" 1 1)
+          for seed in 31 32 33 34; do for side in main fix; do (cd "$RUNNER_TEMP/$side/apps/server" && echo "$side: $(node odd-queries.mjs "$RUNNER_TEMP/odd" "$RUNNER_TEMP/odd.$side.$seed.json" "$seed" 2000)") & done; wait
+          node .scratch-ci/scripts/compare-odd.mjs "$RUNNER_TEMP/odd.main.$seed.json" "$RUNNER_TEMP/odd.fix.$seed.json" "$RUNNER_TEMP/odd"; done
+      - name: Random odd file searches in a small project of odd names
+        if: matrix.part == 'odd file searches'
+        shell: bash
+        run: |
+          (cd "$RUNNER_TEMP/main/apps/server" && node odd-names.mjs "$RUNNER_TEMP/odd" "$RUNNER_TEMP/odd.first.json" 1 1)
+          for seed in 41 42 43 44; do for side in main fix; do (cd "$RUNNER_TEMP/$side/apps/server" && echo "$side: $(node odd-names.mjs "$RUNNER_TEMP/odd" "$RUNNER_TEMP/odd.$side.$seed.json" "$seed" 5000)") & done; wait
+          node .scratch-ci/scripts/compare-odd.mjs "$RUNNER_TEMP/odd.main.$seed.json" "$RUNNER_TEMP/odd.fix.$seed.json" "$RUNNER_TEMP/odd"; done
+      - name: Search in files
+        if: matrix.part == 'search in files'
+        shell: bash
+        run: |
+          for seed in 1 2; do for side in main fix; do (cd "$RUNNER_TEMP/$side/apps/server" && echo "$side: $(node search-answers.mjs "$RUNNER_TEMP/project" "$RUNNER_TEMP/answers.$side.$seed.json" "$seed" 960)"); done
+          node .scratch-ci/scripts/compare-answers.mjs "$RUNNER_TEMP/answers.main.$seed.json" "$RUNNER_TEMP/answers.fix.$seed.json" "$RUNNER_TEMP/project" | cut -c1-900; done
+      - name: Whole words on very long lines, and words with other letters
+        if: matrix.part == 'long lines and other letters'
+        shell: bash
+        run: |
+          for seed in 3 4; do for side in main fix; do (cd "$RUNNER_TEMP/$side/apps/server" && echo "$side: $(node search-longlines.mjs "$RUNNER_TEMP/project" "$RUNNER_TEMP/long.$side.$seed.json" "$seed" 650)"); done
+          node .scratch-ci/scripts/compare-longlines.mjs "$RUNNER_TEMP/long.main.$seed.json" "$RUNNER_TEMP/long.fix.$seed.json" "$RUNNER_TEMP/project" | cut -c1-900; done
+      - name: File names with wildcards, exclusions, braces and folders
+        if: startsWith(matrix.part, 'file names')
+        shell: bash
+        env: { SEED: "${{ matrix.part == 'file names 1' && 71 || 72 }}" }
+        run: |
+          # Without .repos no list reaches the limit, so whole lists are compared.
+          git clone -q --no-checkout "file://$GITHUB_WORKSPACE" "$RUNNER_TEMP/small"
+          git -C "$RUNNER_TEMP/small" sparse-checkout set --no-cone '/*' '!/.repos/'; git -C "$RUNNER_TEMP/small" checkout -q
+          for side in main fix; do (cd "$RUNNER_TEMP/$side/apps/server" && echo "$side: $(node names.mjs "$RUNNER_TEMP/small" "$RUNNER_TEMP/names.$side.jsonl" "$SEED" 900)"); done
+          node .scratch-ci/scripts/names-compare.mjs "$RUNNER_TEMP/names.main.jsonl" "$RUNNER_TEMP/names.fix.jsonl" 12 | cut -c1-420
+      - name: Search in files with file filters
+        if: matrix.part == 'search in files with file filters'
+        shell: bash
+        run: |
+          for seed in 73 74; do for side in main fix; do (cd "$RUNNER_TEMP/$side/apps/server" && echo "$side: $(node search-filters.mjs "$RUNNER_TEMP/project" "$RUNNER_TEMP/filters.$side.$seed.json" "$seed" 660)"); done
+          node .scratch-ci/scripts/compare-answers.mjs "$RUNNER_TEMP/filters.main.$seed.json" "$RUNNER_TEMP/filters.fix.$seed.json" "$RUNNER_TEMP/project" | cut -c1-700; done
+      - name: Regexes for two spellings, such as (//|/\*\*) @param, built from real lines
+        if: matrix.part == 'regexes from real lines'
+        shell: bash
+        run: |
+          for seed in 21 22; do python3 .scratch-ci/scripts/real-regexes.py "$RUNNER_TEMP/project/packages" "$RUNNER_TEMP/regexes.$seed.json" "$seed" 400 | head -8
+          node -e 'const fs = require("fs"), f = process.argv[1], l = JSON.parse(fs.readFileSync(f)); fs.writeFileSync(f, JSON.stringify([...l, ...l.slice(0, 100).map((q) => ({ ...q, wholeWord: true }))]));' "$RUNNER_TEMP/regexes.$seed.json"
+          for side in main fix; do (cd "$RUNNER_TEMP/$side/apps/server" && echo "$side: $(node run-list.mjs contents "$RUNNER_TEMP/project" "$RUNNER_TEMP/regexes.$seed.json" "$RUNNER_TEMP/regexes.$side.$seed.json" 500)"); done
+          node .scratch-ci/scripts/compare-list.mjs "$RUNNER_TEMP/regexes.main.$seed.json" "$RUNNER_TEMP/regexes.fix.$seed.json"; done
+      - name: One-word regexes against a plain scan of the files
+        if: matrix.part == 'one-word regexes'
+        shell: bash
+        run: |
+          git clone -q --no-checkout "file://$GITHUB_WORKSPACE" "$RUNNER_TEMP/small"
+          git -C "$RUNNER_TEMP/small" sparse-checkout set --no-cone '/*' '!/.repos/'; git -C "$RUNNER_TEMP/small" checkout -q
+          for side in main fix; do for seed in 11 12; do (cd "$RUNNER_TEMP/$side/apps/server" && echo "=== $side, seed $seed" && node one-word-regexes.mjs "$RUNNER_TEMP/small" "$seed" 300 | cut -c1-300) & done; wait; done
+      - name: Order of ordinary file searches
+        if: matrix.part == 'order of file names'
+        shell: bash
+        run: |
+          # This calls fff itself, without the rules the server gives it, so no global gitignore here.
+          git config --global --unset core.excludesFile
+          for seed in 1 2; do for side in main fix; do node .scratch-ci/scripts/rank-scores.mjs "$RUNNER_TEMP/$side/apps/server" "$RUNNER_TEMP/project" "$seed" 900 > "$RUNNER_TEMP/scores.$side.$seed.json"; done
+          node .scratch-ci/scripts/compare-scores.mjs "$RUNNER_TEMP/scores.main.$seed.json" "$RUNNER_TEMP/scores.fix.$seed.json"; done
+
+  repeat:
+    name: search tests, 60 times under load
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { ref: "6794305ce5ab40587a72b1cd2d364296e794c0fd", fetch-depth: 2 }
+      - uses: ./.github/actions/setup-ci-deps
+        with: { install-args: "--filter t3...", save-pnpm-store: "false" }
+      - name: Four at once, fifteen times
+        working-directory: apps/server
+        shell: bash
+        run: |
+          one() { for i in $(seq 1 15); do vp test run src/workspace/WorkspaceSearchIndex.test.ts src/workspace/WorkspaceEntries.test.ts --maxWorkers=1 > "$RUNNER_TEMP/repeat.$1.$i" 2>&1 || echo "failed: $1 $i"; done; }
+          one a & one b & one c & one d & wait
+          cat "$RUNNER_TEMP"/repeat.* | sed 's/\x1b\[[0-9;]*m//g' | grep "Tests  " | sort | uniq -c
+          if grep -q "FAIL" "$RUNNER_TEMP"/repeat.*; then grep -h -A25 "FAIL" "$RUNNER_TEMP"/repeat.* | head -120; exit 1; fi
+
+  windows:
+    name: Windows, ${{ matrix.side }}
+    runs-on: windows-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { side: main, ref: "694b469943c584c20d4600180837c426cd016e8a" }
+          - { side: fix, ref: "6794305ce5ab40587a72b1cd2d364296e794c0fd" }
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ matrix.ref }}
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { path: .scratch-ci }
+      - uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+        with: { node-version-file: package.json, cache: false, run-install: false }
+      - run: vp install --filter t3...
+      - name: Search tests
+        working-directory: apps/server
+        run: vp test run src/workspace/WorkspaceEntries.test.ts src/workspace/WorkspaceSearchIndex.test.ts
+      - name: Reads and waits, this repository as the project
+        shell: bash
+        env: { CONTENTS: "1", PROJECT: "this repository, Windows" }
+        run: |
+          P="$(cygpath -m "$RUNNER_TEMP/project")"
+          node .scratch-ci/scripts/copy-project.mjs "$P"
+          git -C "$P" init -q
+          git -C "$P" -c core.autocrlf=false -c core.longpaths=true add -A
+          git -C "$P" -c user.name=ci -c user.email=ci@example.com commit -qm files
+          git -C "$P" ls-files | wc -l
+          cp .scratch-ci/scripts/search-reads.mjs apps/server/
+          (cd apps/server && node search-reads.mjs "$P" "${{ matrix.side }}") > results.jsonl; node .scratch-ci/scripts/summary.mjs results.jsonl; echo "=== raw"; cat results.jsonl
+
+  packaged:
+    name: fff loads from a packaged app, ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix: { os: [ubuntu-latest, windows-latest] }
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: "6794305ce5ab40587a72b1cd2d364296e794c0fd"
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { path: .scratch-ci }
+      - uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+        with: { node-version-file: package.json, cache: false, run-install: false }
+      - run: vp install --filter t3...
+      - run: node .scratch-ci/scripts/packaged-fff.mjs . "${{ runner.temp }}/packaged"
+
+  lists:
+    name: same file lists as main, ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix: { os: [windows-latest, ubuntu-latest] }
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { ref: "6794305ce5ab40587a72b1cd2d364296e794c0fd", path: fix, sparse-checkout: "/*\n!/.repos/\n", sparse-checkout-cone-mode: false }
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { ref: "694b469943c584c20d4600180837c426cd016e8a", path: main, sparse-checkout: "/*\n!/.repos/\n", sparse-checkout-cone-mode: false }
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { path: scratch-ci }
+      - uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+        with: { node-version-file: fix/package.json, cache: false, run-install: false }
+      - name: Install both versions
+        shell: bash
+        run: |
+          for side in main fix; do (cd $side && vp install --filter t3... | tail -2); cp scratch-ci/scripts/*.mjs $side/apps/server/; echo "$side $(node -p "require('./$side/apps/server/node_modules/@ff-labs/fff-node/package.json').version")"; done
+      - name: Odd file names, brought back by rules
+        shell: bash
+        run: |
+          W="$RUNNER_TEMP"; [ "$RUNNER_OS" = Windows ] && W="$(cygpath -m "$RUNNER_TEMP")"
+          mkdir -p "$W/odd"; (cd fix/apps/server && node escaped-names.mjs "$W/odd" any)
+      - name: Files that Git tracks although an exclude file names them
+        shell: bash
+        run: |
+          W="$RUNNER_TEMP"; [ "$RUNNER_OS" = Windows ] && W="$(cygpath -m "$RUNNER_TEMP")"
+          printf '%s\n' .DS_Store .idea/ .vscode/ '*.log' '*.swp' .env '.env.*' .claude/ CLAUDE.md dist/ build/ 'house/' 'star/*' > "$W/gitignore_global"
+          git config --global core.excludesFile "$W/gitignore_global"; git config --global core.longpaths true
+          bash scratch-ci/scripts/exclude-layouts.sh "$W/layouts"
+          G="$GITHUB_WORKSPACE"; [ "$RUNNER_OS" = Windows ] && G="$(cygpath -m "$GITHUB_WORKSPACE")"
+          for side in main fix; do (cd $side/apps/server && node whole-lists.mjs "$W/lists.$side.json" "$G/main" "$W"/layouts/*); done
+          node scratch-ci/scripts/compare-whole-lists.mjs "$W/lists.main.json" "$W/lists.fix.json"
+      - name: Small random projects with random ignore files
+        shell: bash
+        run: |
+          W="$RUNNER_TEMP"; [ "$RUNNER_OS" = Windows ] && W="$(cygpath -m "$RUNNER_TEMP")"
+          node scratch-ci/scripts/random-projects.mjs "$W/random" plain 400 101; node scratch-ci/scripts/random-projects.mjs "$W/random" ignore 400 102
+          for side in main fix; do (cd $side/apps/server && node whole-lists.mjs "$W/random.$side.json" "$W/random/*"); done
+          node scratch-ci/scripts/compare-random.mjs "$W/random.main.json" "$W/random.fix.json" "$W/random"

@@ -33,7 +33,15 @@ import {
 } from "@t3tools/client-runtime/work-log/item-detail";
 import { claudeSkillInvocation, commandNotificationLabel } from "@t3tools/shared/toolActivity";
 import { msg, T, useGT, useMessages, Var, select, part } from "gt-react";
-import { memo, use, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import {
+  memo,
+  use,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
 import {
   workEntryDisplayIndicatesToolFailure,
   workEntrySignalsSevereFailure,
@@ -58,7 +66,7 @@ import {
 import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
 import { Button, InlineButton } from "../ui/button";
 import { SideThreadsOpenContext, useSideThreadTrigger } from "../../hooks/useSideThreadTrigger";
-import { useAssetUrls } from "../../assets/assetUrls";
+import { useAssetUrls, useAssetUrlState } from "../../assets/assetUrls";
 import { observeResize } from "../../lib/observeResize";
 import { useThreadTitle } from "../../state/threadTitles";
 import { useAtomValue } from "@effect/atom-react";
@@ -66,7 +74,6 @@ import * as Atom from "effect/reactivity/Atom";
 import { environmentPresentations } from "../../state/presentation";
 import { useLinkedEnvironments } from "../../state/peerLinks";
 import { useTurnItemDetail } from "../../state/queries";
-import { usePreparedConnection } from "../../state/session";
 import { workEntryDisplayLabel, workEntryReadOutput } from "./MessagesTimeline.logic";
 import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
@@ -985,6 +992,26 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
   );
 }
 
+/** An image stays while its machine is away, but a link has to load from there. */
+function AnswerFileLink(props: {
+  environmentId: EnvironmentId;
+  attachmentId: string;
+  children: ReactNode;
+}) {
+  const resource = { _tag: "attachment", attachmentId: props.attachmentId } as const;
+  const asset = useAssetUrlState(props.environmentId, resource);
+  return (
+    <a
+      href={asset._tag === "Success" ? asset.url : undefined}
+      target="_blank"
+      rel="noreferrer"
+      className="text-sm underline"
+    >
+      {props.children}
+    </a>
+  );
+}
+
 function QuestionAnswerHistory({
   answer,
   questions,
@@ -1004,8 +1031,6 @@ function QuestionAnswerHistory({
     attachmentId: attachment.id,
   }));
   const urls = useAssetUrls(activeThreadEnvironmentId, resources);
-  // An image stays while its machine is away, but a link has to load from there.
-  const isConnected = usePreparedConnection(activeThreadEnvironmentId)._tag === "Some";
   return (
     // Mounted while find is open so a collapsed card's matches exist; `beforematch` does not bubble.
     <div
@@ -1030,12 +1055,10 @@ function QuestionAnswerHistory({
               {entry.attachments.map((attachment) => {
                 const url = urls[attachments.indexOf(attachment)];
                 return (
-                  <a
+                  <AnswerFileLink
                     key={attachment.id}
-                    href={isConnected && url ? url : undefined}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="text-sm underline"
+                    environmentId={activeThreadEnvironmentId}
+                    attachmentId={attachment.id}
                   >
                     {attachment.type === "image" && url ? (
                       <img
@@ -1046,7 +1069,7 @@ function QuestionAnswerHistory({
                     ) : (
                       attachment.name
                     )}
-                  </a>
+                  </AnswerFileLink>
                 );
               })}
             </div>

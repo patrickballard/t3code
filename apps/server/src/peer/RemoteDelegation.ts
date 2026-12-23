@@ -44,6 +44,7 @@ import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { ProjectToolkit } from "../mcp/toolkits/project/tools.ts";
 import {
   providerOptionDescriptors,
+  refuseOtherTask,
   resolveInteractionMode,
   resolveRuntimeMode,
   taskPrompt,
@@ -374,7 +375,8 @@ const make = Effect.gen(function* () {
       );
       // One key for the launch there and the record here, so a retry finds both.
       // Both are scoped to the provider session, as every key a caller passes is:
-      // the forwarder scopes the launch's, and the record's names it.
+      // the forwarder scopes the launch's, and the record's names it. The record's names the
+      // environment too, since the tasks of every environment are recorded here.
       const key = input.clientRequestId ?? (yield* random.uuidV4());
       const task = taskPrompt(input);
       const title = input.title ?? parent.thread.title;
@@ -419,7 +421,7 @@ const make = Effect.gen(function* () {
         Effect.orElseSucceed(() => undefined),
       );
       const commandId = CommandId.make(
-        `command:mcp:${encodeURIComponent(scope.requestNamespace)}:remote-delegate:${encodeURIComponent(key)}`,
+        `command:mcp:${encodeURIComponent(scope.requestNamespace)}:remote-delegate:${encodeURIComponent(target.environmentId)}:${encodeURIComponent(key)}`,
       );
       const remoteChild: OrchestrationV2RemoteTaskChild = {
         environmentId: target.environmentId,
@@ -486,6 +488,9 @@ const make = Effect.gen(function* () {
           code: "orchestration_error",
           message: "The delegated task was not recorded.",
         });
+      }
+      if (recorded.replayed === true && taskEvent?.event.type === "subagent.updated") {
+        yield* refuseOtherTask(input, taskEvent.event.payload);
       }
       yield* followOne(scope.thread.threadId, taskId).pipe(Effect.forkIn(followers));
       return { taskId };

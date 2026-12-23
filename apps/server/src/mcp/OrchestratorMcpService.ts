@@ -165,6 +165,7 @@ import * as HistoryReads from "../diagnostics/HistoryReads.ts";
 import {
   interactionModeRank,
   refuseAgentModePick,
+  refuseOtherTask,
   resolveInteractionMode,
   resolveRuntimeMode,
   runtimeModeRank,
@@ -3552,6 +3553,7 @@ const make = Effect.gen(function* () {
               "Delegated task command did not produce a task projection.",
             );
           }
+          if (result.replayed === true) yield* refuseOtherTask(input, taskEvent.event.payload);
           const taskId = taskEvent.event.payload.id;
           const childThreadId = taskEvent.event.payload.childThreadId;
           const childRunEvent = result.storedEvents.find(

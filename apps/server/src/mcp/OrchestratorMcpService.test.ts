@@ -3448,6 +3448,18 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
             "always",
             "a cancelled blocking delegation left the task settled_only, so its result never reaches the still-live parent run",
           );
+          if (placement === "remote") return;
+          // Same ID and same task is a retry; a different task needs its own key.
+          const retry = {
+            task: "Review the change.",
+            mode: "async",
+            clientRequestId: "delegate-wait-cancelled",
+          } as const;
+          assert.equal((yield* service.delegateTask(scope, retry)).taskId, task?.id);
+          const reused = yield* service
+            .delegateTask(scope, { ...retry, task: "Write the release notes." })
+            .pipe(Effect.flip);
+          assert.equal(reused.code, "invalid_request");
         }).pipe(Effect.provide(layerTest));
       }),
   );

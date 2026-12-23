@@ -1241,6 +1241,12 @@ it.effect("a task delegated to the box wakes the laptop's parent when it ends th
       // A retry with the same key launches nothing new and records nothing new.
       const retried = yield* delegateToBox(a);
       expect(retried.taskId).toBe(delegated.taskId);
+      const reused = yield* a.call("delegate_task", {
+        task: "Write the release notes.",
+        target: { environmentId: box.environmentId },
+        clientRequestId: "suite-on-box",
+      });
+      expect(JSON.stringify(reused.content)).toContain("invalid_request");
       expect((yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents).toHaveLength(1);
 
       // Its provider there has not started the turn yet.
@@ -1662,10 +1668,10 @@ it.effect("a task whose thread there waits on its own task ends with the answer 
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect("the same key from another provider session is another task", () =>
+it.effect("the same key from another provider session or environment is another task", () =>
   Effect.scoped(
     Effect.gen(function* () {
-      const { a } = yield* setupDelegation();
+      const { a, b } = yield* setupDelegation();
 
       const first = yield* delegateToBox(a);
       const later = yield* a.call(
@@ -1684,7 +1690,17 @@ it.effect("the same key from another provider session is another task", () =>
       };
       expect(second.taskId).not.toBe(first.taskId);
       expect(second.remoteChild.threadId).not.toBe(first.remoteChild.threadId);
-      expect((yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents).toHaveLength(2);
+
+      const tower = descriptorOf("environment-tower", "Tower");
+      yield* Ref.set(b.descriptor, tower);
+      yield* linkTo(a.links, b, "full-access");
+      const elsewhere = yield* a.call("delegate_task", {
+        task: "Run the full suite on the box.",
+        target: { environmentId: tower.environmentId },
+        clientRequestId: "suite-on-box",
+      });
+      expect(elsewhere.structuredContent).toMatchObject({ remoteChild: { label: "Tower" } });
+      expect((yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents).toHaveLength(3);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

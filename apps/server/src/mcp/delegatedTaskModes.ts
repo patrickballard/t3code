@@ -156,3 +156,21 @@ export function taskPrompt(input: OrchestratorMcpDelegateTaskInput): string {
     ? input.task
     : `Act as the ${input.role} sub-agent for this task.\n\n${input.task}`;
 }
+
+/**
+ * Refuses a request whose `clientRequestId` already started another task. The key doesn't cover the
+ * task, so a replay would pass that one's result off as this one's.
+ */
+export function refuseOtherTask(
+  input: OrchestratorMcpDelegateTaskInput,
+  started: { readonly id: string; readonly prompt: string },
+): Effect.Effect<void, OrchestratorMcpFailure> {
+  return started.prompt === taskPrompt(input)
+    ? Effect.void
+    : Effect.fail(
+        new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: `clientRequestId ${input.clientRequestId} was already used for a different task, so this task was not started. If this is a retry, follow that one instead: taskId ${started.id}. Otherwise use a new clientRequestId.`,
+        }),
+      );
+}

@@ -1,0 +1,33 @@
+# Checks a local merge of main into the turn diff fix, on GitHub's machines. Lives only on this side branch.
+name: turn diff merge check
+on:
+  push:
+    branches: [ci/turn-diff-merge]
+permissions:
+  contents: read
+concurrency:
+  group: turn-diff-merge
+  cancel-in-progress: true
+env:
+  HEAD_SHA: "28cb98f49fc5df53b9e31fd134c5815e088007be"
+  BASE_SHA: "703d394c398f16bf503427c23e89f0340ea501f6"
+jobs:
+  changed:
+    name: check changed
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { ref: "28cb98f49fc5df53b9e31fd134c5815e088007be", fetch-depth: 2 }
+      - uses: ./.github/actions/setup-ci-deps
+      - run: vp run check:changed --compact "$BASE_SHA"
+  tests:
+    name: checkpoint tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { ref: "28cb98f49fc5df53b9e31fd134c5815e088007be", fetch-depth: 2 }
+      - uses: ./.github/actions/setup-ci-deps
+      - run: vp test run src/orchestration-v2/CheckpointCaptureService.test.ts src/orchestration-v2/CheckpointService.test.ts src/checkpointing src/vcs
+        working-directory: apps/server

@@ -1,0 +1,48 @@
+# How the current Claude CLI writes remote-settings.json. No account, no real API. Lives only on this side branch.
+name: how Claude writes its managed settings
+on:
+  push:
+    branches: [ci/claude-settings-file]
+permissions:
+  contents: read
+jobs:
+  write:
+    name: Claude ${{ matrix.version }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix: { version: [2.1.306, 2.1.357] }
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - run: npm install --global @anthropic-ai/claude-code@${{ matrix.version }} && claude --version
+      - run: command -v strace || (sudo apt-get update -q && sudo apt-get install -y -q strace)
+      - name: A stand-in for the API on this machine
+        run: |
+          mkdir -p "$RUNNER_TEMP/tls" && cd "$RUNNER_TEMP/tls"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 2 -keyout ca.key -out ca.pem -subj "/CN=scenario CA" 2>/dev/null
+          openssl req -newkey rsa:2048 -nodes -keyout api.key -out api.csr -subj "/CN=api.anthropic.com" 2>/dev/null
+          openssl x509 -req -in api.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 2 -out api.pem -extfile <(echo "subjectAltName=DNS:api.anthropic.com") 2>/dev/null
+          echo "127.0.0.1 api.anthropic.com" | sudo tee -a /etc/hosts >/dev/null
+          sudo "$(command -v node)" "$GITHUB_WORKSPACE/api.mjs" "$PWD/api.pem" "$PWD/api.key" "$RUNNER_TEMP/requests.log" > "$RUNNER_TEMP/api.log" 2>&1 &
+          sleep 2; cat "$RUNNER_TEMP/api.log"
+      - name: Start Claude four times and watch the file
+        env:
+          ANTHROPIC_API_KEY: sk-ant-api03-scenario
+          NODE_EXTRA_CA_CERTS: ${{ runner.temp }}/tls/ca.pem
+          CLAUDE_CONFIG_DIR: ${{ runner.temp }}/claude-home
+          DISABLE_TELEMETRY: "1"
+          DISABLE_ERROR_REPORTING: "1"
+          DISABLE_AUTOUPDATER: "1"
+        run: |
+          mkdir -p "$CLAUDE_CONFIG_DIR" "$RUNNER_TEMP/work"; cd "$RUNNER_TEMP/work"
+          for i in 1 2 3 4; do
+            echo "=== start $i"; date -u +%H:%M:%S.%N
+            timeout 60 strace -f -r -y -e trace=openat,write,pwrite64,ftruncate,rename,renameat,renameat2,unlink,fsync,fdatasync,close,execve -o "$RUNNER_TEMP/trace.$i" claude -p "Reply with one line." --model claude-haiku-4-5 < /dev/null || echo "exit $?"
+            strace_ms() { awk 'BEGIN{t=0}{for(j=1;j<=NF;j++)if($j ~ /^[0-9]+\.[0-9]+$/){t+=$j;break} if($0 ~ /remote-settings/) printf "%7.1f ms  %s\n", t*1000, substr($0, index($0,$j)+length($j)+1)}' "$1"; }
+            strace_ms "$RUNNER_TEMP/trace.$i" | cut -c1-260 | head -40
+            ls -la "$CLAUDE_CONFIG_DIR" | grep -i remote || echo "no remote-settings.json"
+          done
+          cat "$CLAUDE_CONFIG_DIR/remote-settings.json" || true
+      - if: always()
+        run: sort -k2 "$RUNNER_TEMP/requests.log" | awk '{print $2,$3}' | uniq -c

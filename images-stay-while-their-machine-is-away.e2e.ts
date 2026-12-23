@@ -4,7 +4,7 @@ import * as NodeNet from "node:net";
 import * as NodePath from "node:path";
 
 import type { Browser } from "@e2e-dev/web";
-import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { expect } from "e2e";
 import * as Effect from "effect/Effect";
 

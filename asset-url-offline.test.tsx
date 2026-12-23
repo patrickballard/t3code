@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import * as Cause from "effect/Cause";

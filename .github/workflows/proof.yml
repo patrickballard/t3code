@@ -1,0 +1,57 @@
+# Which thread syncs the database, and what do other writes wait for? Lives only on this side branch.
+name: database shrinking, who syncs what
+on:
+  push:
+    branches: [ci/database-shrinking-3]
+permissions:
+  contents: read
+concurrency:
+  group: database-shrinking-3
+  cancel-in-progress: true
+env:
+  PR_SHA: "564f085550eb8a5eb18be0072ad79eebee4cc317"
+  BASE_SHA: "570a2e82dc5521d1a65bb4177f838df5527671fe"
+jobs:
+  trace:
+    name: ${{ matrix.disk }}, traced, machine ${{ matrix.machine }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        disk: ["500 IOPS"]
+        machine: [1, 2]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { repository: pingdotgg/t3code, ref: "564f085550eb8a5eb18be0072ad79eebee4cc317", fetch-depth: 3 }
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { path: .scratch-ci }
+      - uses: ./.github/actions/setup-ci-deps
+        with: { install-args: "--filter t3...", save-pnpm-store: "false" }
+      - name: A 4 GB database with most of it free
+        shell: bash
+        run: |
+          which strace || (sudo apt-get update -qq && sudo apt-get install -y -qq strace) > /dev/null; strace --version | head -1
+          cd apps/server
+          git show "$BASE_SHA:apps/server/src/persistence/DatabaseStorage.ts" > src/persistence/DatabaseStorage.old.ts
+          cp ../../.scratch-ci/scripts/shrink.mjs ../../.scratch-ci/scripts/syncs.py .
+          mkdir -p "$RUNNER_TEMP/full"
+          node shrink.mjs build "$RUNNER_TEMP/full" 4000 2>&1 | tail -1
+      - name: Trace
+        shell: bash
+        env: { DISK: "${{ matrix.disk }}", MACHINE: "${{ matrix.machine }}" }
+        run: |
+          cd apps/server
+          DATA="$RUNNER_TEMP/bench"; NODE="$(command -v node)"
+          on_disk() {
+            set -- env "PATH=$PATH" "HOME=$HOME" "LOAD=$LOAD" "DISK=$DISK" "STALL_TIMES=1" "$@"
+            sudo systemd-run --quiet --scope --uid="$(id -u)" --gid="$(id -g)" -p MemoryAccounting=yes -p IOAccounting=yes \
+              -p "IOReadIOPSMax=$RUNNER_TEMP 500" -p "IOWriteIOPSMax=$RUNNER_TEMP 500" -p "IOReadBandwidthMax=$RUNNER_TEMP 60M" -p "IOWriteBandwidthMax=$RUNNER_TEMP 60M" "$@"
+          }
+          fresh() { rm -rf "$DATA"; cp -r "$RUNNER_TEMP/full" "$DATA"; sync; echo 3 | sudo tee /proc/sys/vm/drop_caches > /dev/null; }
+          echo "=== rows"
+          for way in none:constant new:constant sync:constant gap:bursts; do
+            export LOAD="${way#*:}"; fresh
+            on_disk strace -f -y -ttt -T --seccomp-bpf -e trace=fsync,fdatasync -o "$RUNNER_TEMP/trace.txt" "$NODE" shrink.mjs run "$DATA" "${way%:*}" 100 2>&1 | tail -2 | tee "$RUNNER_TEMP/row.txt"
+            python3 syncs.py "$RUNNER_TEMP/trace.txt" "$RUNNER_TEMP/row.txt"; echo
+          done

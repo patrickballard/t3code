@@ -1,0 +1,114 @@
+# Checks for the turn-start fix, on GitHub's machines. Lives only on this side branch.
+name: turn start checks
+on:
+  push:
+    branches: [ci/turn-start]
+permissions:
+  contents: read
+concurrency:
+  group: turn-start
+  cancel-in-progress: true
+env:
+  HEAD_SHA: "feeb7218c293257a4cecbb62e4fb95171cb9d61d"
+  BASE_SHA: "53ec244017c6454fd12f2e29adca0018566f3519"
+  SCRATCH: apps/server/src/orchestration-v2/zzTurnStart.scratch.test.ts
+jobs:
+  changed:
+    name: check changed
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { ref: "feeb7218c293257a4cecbb62e4fb95171cb9d61d", fetch-depth: 4 }
+      - uses: ./.github/actions/setup-ci-deps
+      - run: vp run check:changed --compact "$BASE_SHA"
+
+  stress:
+    name: stress, ${{ matrix.side }}, ${{ matrix.part }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    continue-on-error: ${{ matrix.side == 'main' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { side: fix, part: cases, filter: "a restart |agent switches|user switches|user commits|is pruned|Git commands|outside edits stay|slow snapshot|slow disk|still running|end at once|no tool call|reported only when over|files Git skips|repository|before any tool call|after Stop|reported as a search" }
+          - { side: fix, part: random, filter: "random timing" }
+          - { side: fix, part: timing, filter: "^timing" }
+          - { side: main, part: cases, filter: "outside edits stay|end at once|Git commands" }
+          - { side: main, part: timing, filter: "^timing" }
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ matrix.side == 'main' && '53ec244017c6454fd12f2e29adca0018566f3519' || 'feeb7218c293257a4cecbb62e4fb95171cb9d61d' }}
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { path: .scratch-ci }
+      - uses: ./.github/actions/setup-ci-deps
+        with: { save-pnpm-store: "false" }
+      - name: Run
+        shell: bash
+        env:
+          TURN_START_LOG: ${{ runner.temp }}/turn-start.log
+          GIT_SHIM_LOG: ${{ runner.temp }}/git.log
+          FILTER: ${{ matrix.filter }}
+        run: |
+          mkdir "$RUNNER_TEMP/shim" && install -m 755 .scratch-ci/git-shim.sh "$RUNNER_TEMP/shim/git"
+          cp .scratch-ci/zzTurnStart.scratch.test.ts "$SCRATCH"
+          touch "$TURN_START_LOG" "$GIT_SHIM_LOG"
+          cd apps/server
+          status=0
+          PATH="$RUNNER_TEMP/shim:$PATH" vp test run src/orchestration-v2/zzTurnStart.scratch.test.ts -t "$FILTER" || status=$?
+          echo "=== log"
+          grep -vE '^(random timing|timing|replies that end)' "$TURN_START_LOG" || true
+          exit "$status"
+
+  suites:
+    name: server tests ${{ matrix.shard }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { ref: "feeb7218c293257a4cecbb62e4fb95171cb9d61d" }
+      - uses: ./.github/actions/setup-ci-deps
+        with: { save-pnpm-store: "false" }
+      - run: vp test run src/vcs src/checkpointing src/orchestration-v2 --shard ${{ matrix.shard }}/4
+        working-directory: apps/server
+
+  scenario:
+    name: real app, main and fix
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { ref: "feeb7218c293257a4cecbb62e4fb95171cb9d61d", fetch-depth: 4 }
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { path: .scratch-ci }
+      - uses: ./.github/actions/setup-ci-deps
+        with: { save-pnpm-store: "false" }
+      - run: node_modules/.bin/e2e-web install chromium --with-deps
+        working-directory: scripts
+      - name: Fails on main, passes with the fix
+        id: prove
+        continue-on-error: true
+        run: vp run scenarios:prove scripts/scenarios/latest-turn-leaves-out-edits-made-while-idle.e2e.ts --base "$BASE_SHA"
+      - name: An edit during the reply stays listed
+        id: during
+        continue-on-error: true
+        run: |
+          cp .scratch-ci/edit-during-the-reply-stays-listed.e2e.ts scripts/scenarios/
+          cd scripts && E2E_TELEMETRY_DISABLED=1 node_modules/.bin/e2e run scenarios/edit-during-the-reply-stays-listed.e2e.ts --target web --output .e2e/during
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: real-app
+          path: scripts/.e2e/
+          include-hidden-files: true
+          retention-days: 7
+      - run: |
+          cat scripts/.e2e/prove/proof.md || true
+          echo "prove: ${{ steps.prove.outcome }}, during: ${{ steps.during.outcome }}"
+          test "${{ steps.prove.outcome }}" = success && test "${{ steps.during.outcome }}" = success

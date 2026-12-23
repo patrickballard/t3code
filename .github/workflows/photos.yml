@@ -1,0 +1,49 @@
+# What a project full of photos costs, on GitHub's machines. Lives only on this side branch.
+name: search index, a folder of photos
+on:
+  push:
+    branches: [ci/search-index-photos]
+permissions:
+  contents: read
+concurrency:
+  group: search-index-photos
+  cancel-in-progress: true
+env:
+  HEAD_SHA: "0babfba1fb1631c3a908b12bbe7f17f9559bfbdd"
+  BASE_SHA: "488ae8cf052a15683865b2d3702ca4f468128b21"
+jobs:
+  photos:
+    name: 1,500 photos, machine ${{ matrix.machine }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { machine: 1, order: "main fix" }
+          - { machine: 2, order: "fix main" }
+          - { machine: 3, order: "main fix" }
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { ref: "0babfba1fb1631c3a908b12bbe7f17f9559bfbdd", fetch-depth: 2 }
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { path: .scratch-ci }
+      - uses: ./.github/actions/setup-ci-deps
+        with: { install-args: "--filter t3...", save-pnpm-store: "false" }
+      - name: Main, and the photos
+        shell: bash
+        run: |
+          git worktree add -q --detach "$RUNNER_TEMP/main" "$BASE_SHA"
+          (cd "$RUNNER_TEMP/main" && vp install --filter t3... > "$RUNNER_TEMP/install-main.log" 2>&1 || { tail -40 "$RUNNER_TEMP/install-main.log"; exit 1; })
+          ln -s "$GITHUB_WORKSPACE" "$RUNNER_TEMP/fix"
+          for side in main fix; do echo "$side $(node -p "require('$RUNNER_TEMP/$side/apps/server/node_modules/@ff-labs/fff-node/package.json').version")"; cp "$GITHUB_WORKSPACE"/.scratch-ci/scripts/search-reads.mjs "$RUNNER_TEMP/$side/apps/server/"; done
+          df -h "$RUNNER_TEMP" | tail -1; node .scratch-ci/scripts/photos.mjs "$RUNNER_TEMP/photos"; du -sh "$RUNNER_TEMP/photos"; df -h "$RUNNER_TEMP" | tail -1
+      - name: Reads and waits
+        shell: bash
+        env: { DROP_CACHES: "1", PROJECT: "1,500 photos, 6 GB" }
+        run: |
+          for side in ${{ matrix.order }}; do (cd "$RUNNER_TEMP/$side/apps/server" && node search-reads.mjs "$RUNNER_TEMP/photos" "$side" | tee -a "$RUNNER_TEMP/results.jsonl" | grep -v '"search again"'); done
+      - name: Medians
+        if: always()
+        shell: bash
+        run: node .scratch-ci/scripts/summary.mjs "$RUNNER_TEMP/results.jsonl"; echo "=== raw"; cat "$RUNNER_TEMP/results.jsonl"

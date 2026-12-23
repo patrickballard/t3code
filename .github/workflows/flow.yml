@@ -1,0 +1,83 @@
+# Checks for images that stay while the connection drops, on GitHub's machines. Lives only on this side branch.
+name: offline image checks
+on:
+  push:
+    branches: [ci/offline-images]
+permissions:
+  contents: read
+concurrency:
+  group: offline-images
+  cancel-in-progress: true
+env:
+  HEAD_SHA: "8c944edf84c006d94034033915b0d500a1664731"
+  BASE_SHA: "411777be821e691143c40a44ef81e677092e1408"
+jobs:
+  changed:
+    name: check changed
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { ref: "8c944edf84c006d94034033915b0d500a1664731", fetch-depth: 6 }
+      - uses: ./.github/actions/setup-ci-deps
+      - run: node apps/web/node_modules/playwright/cli.js install --only-shell chromium
+      - run: vp run check:changed --compact "$BASE_SHA"
+
+  scenario:
+    name: real app, main and fix
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { ref: "8c944edf84c006d94034033915b0d500a1664731", fetch-depth: 6 }
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { path: .scratch-ci }
+      - uses: ./.github/actions/setup-ci-deps
+        with: { save-pnpm-store: "false" }
+      - run: node_modules/.bin/e2e-web install chromium --with-deps
+        working-directory: scripts
+      - run: mv .scratch-ci/images-stay-while-their-machine-is-away.e2e.ts scripts/scenarios/ && rm -rf .scratch-ci
+      - name: Fails on main, passes with the fix
+        run: vp run scenarios:prove scripts/scenarios/images-stay-while-their-machine-is-away.e2e.ts --base "$BASE_SHA"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: real-app
+          path: scripts/.e2e/
+          include-hidden-files: true
+          retention-days: 7
+      - if: always()
+        run: cat scripts/.e2e/prove/proof.md || true
+
+  hook:
+    name: mobile hook, main and fix
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { ref: "8c944edf84c006d94034033915b0d500a1664731", fetch-depth: 6 }
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { path: .scratch-ci }
+      - uses: ./.github/actions/setup-ci-deps
+        with: { save-pnpm-store: "false" }
+      - run: |
+          mv .scratch-ci/asset-url-offline.test.tsx apps/mobile/src/state/
+          mv .scratch-ci/answer-link-offline.test.tsx apps/mobile/src/features/threads/
+          rm -rf .scratch-ci
+      - name: With the fix
+        working-directory: apps/mobile
+        run: vp test run --project unit src/state/asset-url-offline.test.tsx src/features/threads/answer-link-offline.test.tsx
+      - name: Without the second commit the answer's links open while the host is away
+        working-directory: apps/mobile
+        run: |
+          F=src/features/threads/QuestionAnswerHistory.tsx
+          (cd ../.. && git diff ab68f01c5f14f219bad3c05b26331a5ab2fb7ba4 91485f3d11a63447727d4b086a33299251371fb5 -- "apps/mobile/$F" | git apply -R -v)
+          if vp test run --project unit src/features/threads/answer-link-offline.test.tsx; then echo "::error::passes without it"; exit 1; fi
+          git checkout -q -- $F
+      - name: On main it fails
+        working-directory: apps/mobile
+        run: |
+          git show "411777be821e691143c40a44ef81e677092e1408:apps/mobile/src/state/assets.ts" > src/state/assets.ts
+          if vp test run --project unit src/state/asset-url-offline.test.tsx; then echo "::error::passes on main"; exit 1; fi
+          git show "411777be821e691143c40a44ef81e677092e1408:apps/mobile/src/features/threads/QuestionAnswerHistory.tsx" > src/features/threads/QuestionAnswerHistory.tsx
+          if vp test run --project unit src/features/threads/answer-link-offline.test.tsx; then echo "::error::passes on main"; exit 1; fi

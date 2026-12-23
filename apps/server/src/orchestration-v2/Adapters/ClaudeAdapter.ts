@@ -194,6 +194,7 @@ import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import * as References from "effect/References";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
@@ -816,9 +817,12 @@ export function makeClaudeDescendantPoll(
               }),
             )
             .pipe(
-              Effect.withSpan("ClaudeAgentSdkQueryRunner.trackDescendants", {
-                attributes: routineSpan,
-              }),
+              Effect.withSpan("ClaudeAgentSdkQueryRunner.trackDescendants"),
+              // An annotation, so that the span of a `ps` run is marked too.
+              Effect.updateService(References.TracerSpanAnnotations, (annotations) => ({
+                ...annotations,
+                ...routineSpan,
+              })),
             ),
     ),
     track: (cliPid: number) => {

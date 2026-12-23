@@ -1,19 +1,22 @@
 #!/bin/bash
-# Runs the real `t3 service` commands of a checkout against the real launchd and the released
-# servers, and checks what each command did.
+# Runs the real `t3 service` commands of a checkout against the real launchd, and checks what each
+# command did. The service runs the released t3 server. None is released for Intel Macs, so there it
+# runs the server of the same checkout.
 #
 #   service-on-launchd.sh <checkout> commands|killed|stuck
 #
 # It uses the real service name and ~/.t3, so it only runs on a throwaway CI machine.
 set -u
-[ "${CI:-}" = true ] || { echo "This replaces the T3 Code service of the current user. It only runs in CI."; exit 2; }
+[ "${GITHUB_ACTIONS:-}" = true ] && [ "$HOME" = /Users/runner ] || {
+  echo "This deletes ~/.t3 and replaces the T3 Code service. It only runs on a GitHub machine."
+  exit 2
+}
 
 repo=$1 part=$2
 nightly=0.1.18-nightly.20261223.6652
 domain=gui/$(id -u) label=com.t3tools.t3code.service
 target=$domain/$label
 plist=$HOME/Library/LaunchAgents/$label.plist
-release=$(node -p "require('$repo/apps/server/package.json').version")
 failures=0
 
 title() { printf '\n== %s\n' "$*"; }
@@ -49,8 +52,25 @@ state() {
 }
 stop_by_hand() { launchctl bootout "$target" 2> /dev/null; within 100 unloaded; }
 
+# What `t3 service install` would have downloaded.
+provide_runtime() {
+  [ "$(uname -m)" = x86_64 ] || return 0
+  local dir=$HOME/.t3/runtime/versions/$1
+  mkdir -p "$dir"
+  printf '#!/bin/sh\nexec "%s" "%s" "$@"\n' "$(node -p process.execPath)" "$repo/apps/server/src/bin.ts" > "$dir/t3"
+  chmod +x "$dir/t3"
+  echo "$1" > "$dir/.install-complete"
+}
+# An earlier part can have left its service behind.
+start_clean() {
+  stop_by_hand
+  rm -rf "$plist" "$HOME/.t3"
+  git -C "$repo" checkout -q -- apps/server/package.json
+}
+
 install_release() {
   title "Install"
+  provide_runtime "$release"
   t3 service install
   check "t3@$release answers" within 60 answers "$release"
   state
@@ -62,7 +82,9 @@ restart_and_check() {
   check "a new server replaced pid ${before:-none}" within "$(patience)" replaced "${before:-none}"
 }
 
-echo "macOS $(sw_vers -productVersion) ($(sw_vers -buildVersion)), node $(node --version), commit $(git -C "$repo" rev-parse --short=9 HEAD)"
+start_clean
+release=$(node -p "require('$repo/apps/server/package.json').version")
+echo "macOS $(sw_vers -productVersion) ($(sw_vers -buildVersion), $(uname -m)), node $(node --version), commit $(git -C "$repo" rev-parse --short=9 HEAD)"
 install_release
 
 case $part in
@@ -78,6 +100,7 @@ commands)
 
   title "Update from $release to $nightly"
   sed -i '' "s/\"version\": \"$release\"/\"version\": \"$nightly\"/" "$repo/apps/server/package.json"
+  provide_runtime "$nightly"
   t3 service install
   check "it succeeds" test "$code" = 0
   check "t3@$nightly answers" within "$(patience)" answers "$nightly"

@@ -1,5 +1,5 @@
-# Runs the real `t3 service` commands on real macOS runners, on main and on the fix for
-# https://github.com/pingdotgg/t3code/issues/11995. Push to this branch to run it again.
+# Runs the real `t3 service` commands on real macOS runners, one build after another on the same
+# machine, for https://github.com/pingdotgg/t3code/issues/11995. Push to this branch to run it again.
 name: t3 service on launchd
 
 on:
@@ -11,29 +11,29 @@ permissions:
 
 env:
   MAIN: 50a1d121bed09b19bc560052074544e589482255
+  # patrickballard:fix/launchd-stop-macos-15, one commit on MAIN.
   FIX: f17c2516183ebec07a2696d374031edeffde687f
+  # The head of https://github.com/pingdotgg/t3code/pull/26088.
+  PR_26088: 5ef49f96786d4dbe9f536efd836b588c17ca5fee
 
 jobs:
   service:
-    name: ${{ matrix.os }}, ${{ matrix.build }}, ${{ matrix.part }}
+    name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
-    continue-on-error: ${{ matrix.build == 'main' }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        # Intel machines. The run of the commit before this one has the Apple silicon jobs.
-        include:
-          - { os: macos-15-intel, build: main, part: commands }
-          - { os: macos-15-intel, build: fix, part: commands }
-          - { os: macos-15-intel, build: fix, part: killed }
-          - { os: macos-15-intel, build: fix, part: stuck }
+        # macos-15 is Apple silicon.
+        os: [macos-15, macos-15-intel]
     steps:
-      - name: Check out the commit to test
+      - name: Check out main and the fix
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           repository: patrickballard/t3code
-          ref: ${{ matrix.build == 'main' && env.MAIN || env.FIX }}
+          ref: ${{ env.FIX }}
+          fetch-depth: 2
+          path: t3code
           persist-credentials: false
           sparse-checkout: |
             /*
@@ -49,18 +49,59 @@ jobs:
       - name: Setup Vite+
         uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
         with:
-          node-version-file: package.json
-          run-install: |
-            args:
-              - --frozen-lockfile
-              - --ignore-scripts
-              - --filter=t3...
+          node-version-file: t3code/package.json
+          run-install: false
 
-      - name: Run the service commands
+      - name: Install the packages the t3 command needs
+        shell: bash
+        working-directory: t3code
+        run: vp install --frozen-lockfile --ignore-scripts --filter=t3...
+
+      - name: main, commands (expected to fail on macOS 15)
+        continue-on-error: true
         shell: bash
         run: |
-          status=0
-          echo '```text' >> "$GITHUB_STEP_SUMMARY"
-          evidence/service-on-launchd.sh "$GITHUB_WORKSPACE" ${{ matrix.part }} 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || status=$?
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
-          exit $status
+          git -C t3code checkout -qf --detach "$MAIN"
+          evidence/service-on-launchd.sh "$PWD/t3code" commands 2>&1
+
+      - name: fix, commands
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          git -C t3code checkout -qf --detach "$FIX"
+          evidence/service-on-launchd.sh "$PWD/t3code" commands 2>&1
+
+      - name: fix, a service that ignores the stop until launchd kills it
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: evidence/service-on-launchd.sh "$PWD/t3code" killed 2>&1
+
+      - name: fix, a service that does not stop in time
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: evidence/service-on-launchd.sh "$PWD/t3code" stuck 2>&1
+
+      - name: Check out pull request 26088
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          git clone -q --filter=blob:none --no-checkout https://github.com/pingdotgg/t3code.git pr-26088
+          git -C pr-26088 fetch -q origin "$PR_26088"
+          git -C pr-26088 sparse-checkout set --no-cone '/*' '!/.repos/'
+          git -C pr-26088 checkout -q --detach "$PR_26088"
+          cd pr-26088 && vp install --frozen-lockfile --ignore-scripts --filter=t3...
+
+      - name: pull request 26088, commands
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: evidence/service-on-launchd.sh "$PWD/pr-26088" commands 2>&1
+
+      - name: pull request 26088, a service that ignores the stop until launchd kills it
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: evidence/service-on-launchd.sh "$PWD/pr-26088" killed 2>&1
+
+      - name: pull request 26088, a service that does not stop in time
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: evidence/service-on-launchd.sh "$PWD/pr-26088" stuck 2>&1

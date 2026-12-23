@@ -201,8 +201,8 @@ test(
       await t3.open(link);
       await screen.getByText("Which chart do you compare it with?").first().tap();
       const images = async () => ({
-        ...(await browser.evaluate(() =>
-          Object.fromEntries(
+        ...(await browser.evaluate(() => ({
+          ...Object.fromEntries(
             ["sent", "answer", "queued"].map((name) => [
               name,
               [...document.querySelectorAll<HTMLImageElement>(`img[alt="${name}.png"]`)].some(
@@ -210,9 +210,16 @@ test(
               ),
             ]),
           ),
-        )),
+          answerLink: [...document.querySelectorAll("a[href]")].some(
+            (link) =>
+              link.textContent === "answer.png" ||
+              link.querySelector('img[alt="answer.png"]') !== null,
+          ),
+        }))),
       });
-      const all = { sent: true, answer: true, queued: true };
+      const all = { sent: true, answer: true, queued: true, answerLink: true };
+      // The link has to load from the machine, so it waits for it.
+      const kept = { ...all, answerLink: false };
       await expect.poll(images, { timeout: 30_000 }).toEqual(all);
       await pause(2_000);
       await app.screenshot("1-connected");
@@ -238,8 +245,8 @@ test(
 
       console.log(`IMAGES ${JSON.stringify({ reconnecting, offline, connectedAgain })}`);
       expect({ reconnecting, offline, connectedAgain }).toEqual({
-        reconnecting: all,
-        offline: all,
+        reconnecting: kept,
+        offline: kept,
         connectedAgain: all,
       });
     } finally {

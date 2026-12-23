@@ -1,0 +1,39 @@
+# Measures what Claude's process poll leaves in the trace on Linux: main, the pull request and a
+# corrected version, one after the other on the same machine. Lives only on this side branch.
+name: poll spans on Linux
+on:
+  push:
+    branches: [ci/claude-poll-spans]
+permissions:
+  contents: read
+concurrency:
+  group: claude-poll-spans
+  cancel-in-progress: true
+jobs:
+  measure:
+    name: "machine ${{ matrix.machine }}"
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { ref: "e1d76d790e1c8adb17643062ee16c94f0afd8839", fetch-depth: 3 }
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { path: .scratch-ci }
+      - uses: ./.github/actions/setup-ci-deps
+        with: { save-pnpm-store: "false" }
+      - run: mv .scratch-ci/poll-spans.mjs apps/server/ && rm -rf .scratch-ci
+      - name: Three versions, twice each
+        run: |
+          for round in 1 2; do
+            for version in main:5af8b66ed9dac8aebff33296b86fed2af09971b7 pull-request:a008c3e59899f7e4a095d7427a0a5572179ef999 corrected:e1d76d790e1c8adb17643062ee16c94f0afd8839; do
+              git checkout -q "${version#*:}" -- src/orchestration-v2/Adapters/ClaudeAdapter.ts
+              echo "=== ${version%%:*} (round $round)"
+              node poll-spans.mjs
+            done
+          done
+        working-directory: apps/server
+      - run: lscpu | grep "Model name"; ps -A | wc -l

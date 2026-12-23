@@ -1,0 +1,38 @@
+# The disk-read fix in the real app, on GitHub's machines. Lives only on this side branch.
+name: disk reads in the real app
+on:
+  push:
+    branches: [ci/search-index-real-app]
+permissions:
+  contents: read
+concurrency:
+  group: search-index-real-app
+  cancel-in-progress: true
+env:
+  BASE_SHA: "694b469943c584c20d4600180837c426cd016e8a"
+jobs:
+  scenario:
+    name: real app, main and fix
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { ref: "6794305ce5ab40587a72b1cd2d364296e794c0fd", fetch-depth: 2 }
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { path: .scratch-ci }
+      - uses: ./.github/actions/setup-ci-deps
+        with: { save-pnpm-store: "false" }
+      - run: node_modules/.bin/e2e-web install chromium --with-deps
+        working-directory: scripts
+      - run: mv .scratch-ci/*.e2e.ts scripts/scenarios/ && rm -rf .scratch-ci
+      - name: Fails on main, passes with the fix
+        run: vp run scenarios:prove scripts/scenarios/finished-run-does-not-read-the-project-again.e2e.ts --base "$BASE_SHA"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: real-app
+          path: scripts/.e2e/
+          include-hidden-files: true
+          retention-days: 7
+      - if: always()
+        run: cat scripts/.e2e/prove/proof.md || true

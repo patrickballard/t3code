@@ -1,0 +1,82 @@
+# Importing Codex sessions, before and after the fix. Lives only on this side branch.
+name: Codex import
+on:
+  push:
+    branches: [ci/codex-import]
+permissions:
+  contents: read
+concurrency:
+  group: codex-import
+  cancel-in-progress: true
+env:
+  HEAD_SHA: "5fb616718d2842ff527caffa0f73c35545ba01e6"
+  BASE_SHA: "057c693a9c636ca81c97a59ecbd5fd695e645873"
+jobs:
+  sessions:
+    name: real Codex sessions, main and fix
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { ref: "5fb616718d2842ff527caffa0f73c35545ba01e6", fetch-depth: 2 }
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { path: .scratch-ci }
+      - uses: ./.github/actions/setup-ci-deps
+        with: { save-pnpm-store: "false" }
+      - name: Main next to the fix
+        run: |
+          git worktree add -q --detach "$RUNNER_TEMP/main" "$BASE_SHA"
+          (cd "$RUNNER_TEMP/main" && vp install --filter t3... | tail -3)
+          ln -s "$GITHUB_WORKSPACE" "$RUNNER_TEMP/fix"
+          for side in main fix; do cp .scratch-ci/scripts/import-codex-home.mjs "$RUNNER_TEMP/$side/apps/server/"; done
+      - name: Sessions from several Codex versions
+        run: |
+          node .scratch-ci/scripts/model-stand-in.mjs 9123 0 > /dev/null 2>&1 &
+          node .scratch-ci/scripts/model-stand-in.mjs 9124 900 > /dev/null 2>&1 &
+          jobs="0.180.0:exec:- 0.160.0:exec:- 0.150.0:exec:- 0.148.0:exec:- 0.145.0:exec:- 0.180.0:live:- 0.180.0:live:legacy 0.151.0:live:-"
+          pids=""
+          for j in $jobs; do IFS=: read -r v how mode <<< "$j"; bash .scratch-ci/scripts/sessions.sh "$v" "$how" "$mode" > "$RUNNER_TEMP/sessions.$j.txt" 2>&1 & pids="$pids $!"; done
+          wait $pids
+          for j in $jobs; do cat "$RUNNER_TEMP/sessions.$j.txt"; done
+  check:
+    name: check changed
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { ref: "5fb616718d2842ff527caffa0f73c35545ba01e6", fetch-depth: 2 }
+      - uses: ./.github/actions/setup-ci-deps
+        with: { save-pnpm-store: "false" }
+      - run: vp run check:changed --compact "$BASE_SHA"
+      - run: vp test run src/project
+        working-directory: apps/server
+      - name: The changed test fails without the fix
+        working-directory: apps/server
+        run: |
+          git show "$BASE_SHA:apps/server/src/project/AgentSessionScanner.ts" > src/project/AgentSessionScanner.ts
+          if vp test run src/project/AgentSessionScanner.test.ts -t "base rollout was archived"; then echo "::error::passes without it"; exit 1; fi
+  scenario:
+    name: real app, main and fix
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { ref: "5fb616718d2842ff527caffa0f73c35545ba01e6", fetch-depth: 2 }
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { path: .scratch-ci }
+      - uses: ./.github/actions/setup-ci-deps
+        with: { save-pnpm-store: "false" }
+      - run: node_modules/.bin/e2e-web install chromium --with-deps
+        working-directory: scripts
+      - run: mv .scratch-ci/imported-codex-thread-shows-the-typed-prompt.e2e.ts scripts/scenarios/ && rm -rf .scratch-ci
+      - name: Fails on main, passes with the fix
+        run: vp run scenarios:prove scripts/scenarios/imported-codex-thread-shows-the-typed-prompt.e2e.ts --base "$BASE_SHA"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: real-app
+          path: scripts/.e2e/
+          include-hidden-files: true
+          retention-days: 7
+      - if: always()
+        run: cat scripts/.e2e/prove/proof.md || true

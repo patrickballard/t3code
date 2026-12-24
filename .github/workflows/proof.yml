@@ -1,0 +1,89 @@
+# pingdotgg/t3code#64302 as it is, against the same with a page cache that holds the free list.
+# Lives only on this side branch.
+name: database shrinking, free list in the cache
+on:
+  push:
+    branches: [ci/shrink-cache]
+permissions:
+  contents: read
+concurrency:
+  group: shrink-cache
+  cancel-in-progress: true
+env:
+  HEAD_SHA: "508d33e5fe5b6341fa7a6b4f28aed56a5e332423"
+  PR_SHA: "564f085550eb8a5eb18be0072ad79eebee4cc317"
+  MAIN_SHA: "570a2e82dc5521d1a65bb4177f838df5527671fe"
+  LOAD: "constant"
+jobs:
+  changed:
+    name: check changed and the database tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { ref: "508d33e5fe5b6341fa7a6b4f28aed56a5e332423", fetch-depth: 4 }
+      - uses: ./.github/actions/setup-ci-deps
+      - run: vp test run src/persistence
+        working-directory: apps/server
+      - run: vp run check:changed --compact "$PR_SHA"
+
+  linux:
+    name: ${{ matrix.kind }}, ${{ matrix.disk }}, ${{ matrix.size }} MB, machine ${{ matrix.machine }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { kind: "100 s", disk: "no cap", size: 4000, machine: 1, ways: "pr pr+cache" }
+          - { kind: "100 s", disk: "no cap", size: 4000, machine: 2, ways: "pr+cache pr" }
+          - { kind: "100 s", disk: "no cap", size: 10000, machine: 1, ways: "pr pr+cache" }
+          - { kind: "100 s", disk: "no cap", size: 10000, machine: 2, ways: "pr+cache pr" }
+          - { kind: "100 s", disk: "no cap", size: 10000, machine: 3, ways: "pr pr+cache" }
+          - { kind: "100 s", disk: "500 IOPS", size: 4000, machine: 1, ways: "old pr pr+cache" }
+          - { kind: "100 s", disk: "500 IOPS", size: 4000, machine: 2, ways: "pr+cache pr old" }
+          - { kind: "100 s", disk: "500 IOPS", size: 4000, machine: 3, ways: "pr old pr+cache" }
+          - { kind: "until it is empty", disk: "no cap", size: 4000, machine: 1, ways: "pr+cache pr" }
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { ref: "508d33e5fe5b6341fa7a6b4f28aed56a5e332423", fetch-depth: 4 }
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { path: .scratch-ci }
+      - uses: ./.github/actions/setup-ci-deps
+        with: { install-args: "--filter t3...", save-pnpm-store: "false" }
+      - name: A database with most of it free
+        shell: bash
+        run: |
+          git diff "$PR_SHA" HEAD | cat
+          cd apps/server
+          git show "$PR_SHA:apps/server/src/persistence/DatabaseStorage.ts" > src/persistence/DatabaseStorage.pr.ts
+          git show "$MAIN_SHA:apps/server/src/persistence/DatabaseStorage.ts" > src/persistence/DatabaseStorage.old.ts
+          cp ../../.scratch-ci/scripts/shrink.mjs .
+          mkdir -p "$RUNNER_TEMP/full"; df -h "$RUNNER_TEMP" | tail -1; free -m | sed -n 2p
+          node shrink.mjs build "$RUNNER_TEMP/full" ${{ matrix.size }} 2>&1 | tail -1
+      - name: Measure
+        shell: bash
+        env: { DISK: "${{ matrix.disk }}", MACHINE: "${{ matrix.machine }}", KIND: "${{ matrix.kind }}", WAYS: "${{ matrix.ways }}" }
+        run: |
+          cd apps/server
+          DATA="$RUNNER_TEMP/bench"; NODE="$(command -v node)"
+          case "$DISK" in "500 IOPS") LIMIT="500 60" ;; *) LIMIT="" ;; esac
+          on_disk() {
+            if [ -z "$LIMIT" ]; then "$@"; return; fi
+            set -- env "PATH=$PATH" "HOME=$HOME" "LOAD=$LOAD" "DISK=$DISK" "$@"
+            sudo systemd-run --quiet --scope --uid="$(id -u)" --gid="$(id -g)" -p MemoryAccounting=yes -p IOAccounting=yes \
+              -p "IOReadIOPSMax=$RUNNER_TEMP ${LIMIT% *}" -p "IOWriteIOPSMax=$RUNNER_TEMP ${LIMIT% *}" -p "IOReadBandwidthMax=$RUNNER_TEMP ${LIMIT#* }M" -p "IOWriteBandwidthMax=$RUNNER_TEMP ${LIMIT#* }M" "$@"
+          }
+          fresh() { rm -rf "$DATA"; cp -r "$RUNNER_TEMP/full" "$DATA"; sync; echo 3 | sudo tee /proc/sys/vm/drop_caches > /dev/null; }
+          if [ -n "$LIMIT" ]; then
+            # Is the limit real on this machine? 2,000 reads past the page cache should take about 4 s.
+            on_disk dd if="$RUNNER_TEMP/full/userdata/statev2.sqlite" of=/dev/null bs=4k count=2000 iflag=direct 2>&1 | tail -1
+          fi
+          echo "=== rows"
+          for way in $WAYS; do
+            fresh
+            case "$KIND" in
+              "100 s") on_disk "$NODE" shrink.mjs run "$DATA" "$way" 100 2>&1 | tail -2 ;;
+              *) "$NODE" shrink.mjs all "$DATA" "$way" 2400 2>&1 | tail -2 ;;
+            esac
+          done

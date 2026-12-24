@@ -161,6 +161,12 @@ const make = Effect.gen(function* () {
       const free = pages[0]?.freelist_count ?? 0;
       const backlog = free * pageSize >= DATABASE_COMPACTION_RECOMMENDED_BYTES;
       const limit = backlog ? free : Math.min(free, RECLAIM_PAGES_PER_PASS);
+      if (backlog) {
+        // For each page it moves, SQLite searches the free list, one page per 4 MB of free space.
+        // The default cache of 500 pages would read a longer list from the file again every time.
+        yield* Effect.addFinalizer(() => Effect.ignore(sql`PRAGMA cache_size = -2000`));
+        yield* sql.unsafe(`PRAGMA cache_size = ${2_000 + Math.ceil(free / 1_000)}`);
+      }
       let publishedAt = yield* Clock.monotonicTimeNanos;
       while (reclaimed < limit) {
         // Immediately rejoining the writer queue increases foreground write latency.
@@ -176,6 +182,7 @@ const make = Effect.gen(function* () {
         if ((yield* reclaimBatch(batch)) < batch) break;
       }
     }).pipe(
+      Effect.scoped,
       Effect.ensuring(
         Effect.suspend(() => Effect.annotateCurrentSpan("db.reclaimed_pages", reclaimed)),
       ),

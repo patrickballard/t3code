@@ -5496,6 +5496,7 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
           restoreFiles,
         );
         assert.isUndefined(providerThread.rollbackKeptBackgroundWork);
+        assert.deepEqual(providerThread.pendingBackgroundTasks, []);
         yield* h.startTurn("Next", { providerThread });
         assert.equal(h.claude.processCount(), 2);
         assert.equal(h.claude.latestOptions()?.resumeSessionAt, reply);

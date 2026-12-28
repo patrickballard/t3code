@@ -20089,6 +20089,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               return {
                 providerThread: {
                   ...providerThread,
+                  // The given row still lists the work that ended with the process.
+                  pendingBackgroundTasks: [],
                   ...(rollbackInput.providerThread.nativeMetadata === null
                     ? {}
                     : { nativeMetadata }),

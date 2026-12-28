@@ -482,6 +482,26 @@ describe("Spec: Captains", () => {
       ),
     );
 
+    it.effect("a captain that continues on another machine gives back its threads", () =>
+      story(
+        ...startCaptain,
+        Story.runningTurn(thread, "fix the login crash"),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.advance("10 seconds"),
+        Story.when(Thread.moveToCaptain(thread, captain)),
+        Story.when(Thread.send(thread, "write the notes")),
+        Story.turnStarts(thread),
+        Story.when(Thread.movedAway(captain)),
+        runBy(null),
+        // Nothing would ever end the captain's record of that turn.
+        Story.shell(captain, (shell) => {
+          assert.isUndefined(shell?.runningSubagentCount);
+        }),
+        Story.when(Thread.moveToCaptain(thread, captain)),
+        Story.rejected("OrchestratorDispatchError", /has moved, to another machine/),
+      ),
+    );
+
     it.effect("a captain hears what the user wrote straight to its thread", () =>
       story(
         ...startCaptain,

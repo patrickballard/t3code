@@ -321,6 +321,7 @@ import {
   isRunBy,
   originalTaskId,
   readUntoldMoves,
+  withoutCaptain,
 } from "./captain.ts";
 import { canShareGroup, newGroupFor } from "./threadGroups.ts";
 import { planThreadDeletion } from "./ThreadDeletion.ts";
@@ -13062,31 +13063,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
   });
 
-  /** A thread once no captain runs it: back where it was, else on its own. */
-  const withoutCaptain = (
-    { takenOver, ...thread }: OrchestrationV2AppThread,
-    now: DateTime.Utc,
-  ): OrchestrationV2AppThread => {
-    // What settled while the captain had it would come back out of the user's sight.
-    const settledSince =
-      thread.settledOverride === "settled" &&
-      (takenOver == null ||
-        thread.settledAt === null ||
-        DateTime.toEpochMillis(thread.settledAt) >= Date.parse(takenOver.at));
-    return {
-      ...thread,
-      takenOver: null,
-      lineage: takenOver?.lineage ?? {
-        parentThreadId: null,
-        relationshipToParent: null,
-        rootThreadId: thread.id,
-      },
-      ...(settledSince
-        ? { settledOverride: "active" as const, settledAt: null, unsettledAt: now }
-        : {}),
-    };
-  };
-
   /** The threads of `threadIds` a captain took over, each with the ones that work for it. */
   const takenOverThreads = Effect.fnUntraced(function* (
     command: OrchestrationV2ServerCommand,
@@ -13303,6 +13279,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       if (captain.archivedAt !== null || thread.archivedAt !== null) {
         return yield* refuse("Unarchive the thread first.");
+      }
+      if (captain.handoff?.state === "departing" || captain.handoff?.state === "departed") {
+        return yield* refuse("The captain is moving, or has moved, to another machine.");
       }
       if (thread.captain != null) return yield* refuse("A captain cannot run another captain.");
       if (!canBeCaptain(thread)) {
@@ -21323,6 +21302,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         yield* dispatchRemoteDelegatedTaskRequest(command, events);
         break;
       case "thread.handoff.update":
+        // A captain goes on there without the threads it took over here.
+        if (command.handoff?.state === "departed") {
+          const givenBack = yield* giveBackTakenOverThreads(command, cascadeIds, events);
+          runFieldUpdates = yield* dropCaptainTasks(
+            command,
+            command.threadId,
+            [...givenBack],
+            events,
+          );
+        }
         yield* dispatchThreadHandoffUpdate(command, events);
         break;
       case "thread.link-origin.adopt":
@@ -22023,11 +22012,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       // A deleted source keeps its files only for its live forks, so none may be deleted meanwhile.
       return yield* command.sideChat === true ? locked : threadDispatch.withDeletionLock(locked);
     }
-    const isCaptainArchive =
-      command.type === "thread.archive" && (yield* findThread(command.threadId))?.captain != null;
+    const captainLeaves =
+      (command.type === "thread.archive" ||
+        (command.type === "thread.handoff.update" && command.handoff?.state === "departed")) &&
+      (yield* findThread(command.threadId))?.captain != null;
     if (
       (command.type === "thread.archive" || command.type === "thread.unarchive") &&
-      !isCaptainArchive
+      !captainLeaves
     ) {
       return yield* threadDispatch.withLock(command.threadId, dispatchCascade(command));
     }
@@ -22036,7 +22027,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
     if (
       command.type === "thread.delete" ||
-      isCaptainArchive ||
+      captainLeaves ||
       (command.type === "thread.captain.set" && !command.captain)
     ) {
       return yield* threadDispatch.withDeletionLock(dispatchWithFamily);

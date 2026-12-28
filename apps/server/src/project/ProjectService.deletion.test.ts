@@ -579,6 +579,71 @@ it.effect("force-deletes a project without reading its threads' finished-run his
   }).pipe(Effect.provide(layerDatabase)),
 );
 
+it.effect("gives back a thread of another project when its captain's project is deleted", () =>
+  Effect.gen(function* () {
+    const captainProject = ProjectId.make("project:captain");
+    const otherProject = ProjectId.make("project:taken-over");
+    const captain = ThreadId.make("thread:captain");
+    const moved = ThreadId.make("thread:moved");
+    const worker = ThreadId.make("thread:moved-worker");
+    const at = "2026-01-02T00:00:00.000Z";
+    yield* seedProject(captainProject);
+    yield* seedProject(otherProject);
+
+    yield* Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const service = yield* ProjectService.make;
+      const captainCreated = nativeThreadCreated(captainProject, captain);
+      const movedCreated = nativeThreadCreated(otherProject, moved);
+      const workerCreated = nativeThreadCreated(otherProject, worker);
+      const { lineage } = movedCreated.payload;
+      yield* eventSink.write({
+        events: [
+          {
+            ...captainCreated,
+            payload: { ...captainCreated.payload, captain: { promotedAt: at } },
+          },
+          {
+            ...movedCreated,
+            payload: {
+              ...movedCreated.payload,
+              lineage: {
+                parentThreadId: captain,
+                relationshipToParent: "subagent",
+                rootThreadId: captain,
+              },
+              takenOver: { at, lineage },
+            },
+          },
+          {
+            ...workerCreated,
+            payload: {
+              ...workerCreated.payload,
+              lineage: {
+                parentThreadId: moved,
+                relationshipToParent: "subagent",
+                rootThreadId: captain,
+              },
+            },
+          },
+        ],
+      });
+
+      yield* service.delete({
+        commandId: CommandId.make("command:captain-project"),
+        projectId: captainProject,
+        force: true,
+      });
+      assert.isNotNull((yield* projections.getThread(captain)).deletedAt);
+      const thread = yield* projections.getThread(moved);
+      assert.isNull(thread.deletedAt);
+      assert.deepEqual(thread.lineage, lineage);
+      assert.equal((yield* projections.getThread(worker)).lineage.rootThreadId, moved);
+    }).pipe(Effect.provide(layerServices));
+  }).pipe(Effect.provide(layerDatabase)),
+);
+
 it.effect("force-delete refuses threads that changed after the confirm's snapshot", () =>
   Effect.gen(function* () {
     const projectId = ProjectId.make("project:expected-threads");

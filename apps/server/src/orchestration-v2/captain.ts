@@ -317,6 +317,31 @@ export const isRunBy = (
 ): boolean =>
   lineage.relationshipToParent === "subagent" && lineage.parentThreadId === parentThreadId;
 
+/** A thread once no captain runs it: back where it was, else on its own. */
+export const withoutCaptain = (
+  { takenOver, ...thread }: OrchestrationV2AppThread,
+  now: DateTime.Utc,
+): OrchestrationV2AppThread => {
+  // What settled while the captain had it would come back out of the user's sight.
+  const settledSince =
+    thread.settledOverride === "settled" &&
+    (takenOver == null ||
+      thread.settledAt === null ||
+      DateTime.toEpochMillis(thread.settledAt) >= Date.parse(takenOver.at));
+  return {
+    ...thread,
+    takenOver: null,
+    lineage: takenOver?.lineage ?? {
+      parentThreadId: null,
+      relationshipToParent: null,
+      rootThreadId: thread.id,
+    },
+    ...(settledSince
+      ? { settledOverride: "active" as const, settledAt: null, unsettledAt: now }
+      : {}),
+  };
+};
+
 /** False for a thread that already lives inside another thread's view. */
 export const canBeCaptain = (
   thread: Pick<OrchestrationV2ThreadShell, "lineage" | "delegatedFrom" | "workflowRun">,

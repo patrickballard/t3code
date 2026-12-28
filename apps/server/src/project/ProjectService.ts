@@ -26,6 +26,7 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
 import { withCommandMetrics } from "../observability/Metrics.ts";
+import { withoutCaptain } from "../orchestration-v2/captain.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as LegacyV1ThreadImporter from "../orchestration-v2/legacy/LegacyV1ThreadImporter.ts";
@@ -878,6 +879,66 @@ export const make = Effect.gen(function* () {
     },
   );
 
+  const giveBackThread = Effect.fn("ProjectService.giveBackThread")(function* (
+    input: ProjectDeleteInput,
+    threadId: ThreadId,
+  ) {
+    const taken = yield* threadProjections.getThread(threadId);
+    const { takenOver } = taken;
+    if (takenOver == null || taken.projectId === input.projectId) return;
+    // The threads that work for it leave the captain's family with it.
+    const nested = yield* threadProjections.listLiveNestedThreads(threadId);
+    const ids = [threadId];
+    for (const id of ids) {
+      for (const child of nested) {
+        if (child.parentThreadId === id && !ids.includes(child.threadId)) ids.push(child.threadId);
+      }
+    }
+    const giveBack = Effect.gen(function* () {
+      const now = yield* DateTime.now;
+      // Named after the move, so a retry gives back a thread that was moved again meanwhile.
+      const commandId = CommandId.make(`${input.commandId}:give-back:${threadId}:${takenOver.at}`);
+      const own = withoutCaptain(taken, now);
+      const { rootThreadId } = own.lineage;
+      const events = yield* Effect.forEach(ids, (id) =>
+        Effect.gen(function* () {
+          const thread = id === threadId ? own : yield* threadProjections.getThread(id);
+          return {
+            id: yield* idAllocator.allocate.event({ threadId: id, commandId }),
+            type: "thread.metadata-updated" as const,
+            threadId: id,
+            providerInstanceId: thread.providerInstanceId,
+            occurredAt: now,
+            payload: { ...thread, lineage: { ...thread.lineage, rootThreadId }, updatedAt: now },
+          };
+        }),
+      );
+      yield* eventSink.commitCommand({
+        commandId,
+        commandType: "thread.captain.assign",
+        threadId,
+        acceptedAt: now,
+        events,
+        effects: [],
+      });
+    });
+    yield* ids.slice(1).reduceRight((locked, id) => threadCommands.withLock(id, locked), giveBack);
+  });
+
+  /**
+   * Gives back the threads of other projects a captain took over. They are the user's own and
+   * outlive it, as when only the captain is deleted.
+   */
+  const giveBackThreads = Effect.fn("ProjectService.giveBackThreads")(function* (
+    input: ProjectDeleteInput,
+    captainId: ThreadId,
+  ) {
+    for (const thread of yield* threadProjections.listLiveNestedThreads(captainId)) {
+      if (thread.parentThreadId !== captainId) continue;
+      yield* threadCommands.withLock(thread.threadId, giveBackThread(input, thread.threadId));
+    }
+  });
+
   const deleteChildThread = Effect.fn("ProjectService.deleteChildThread")(function* (
     input: ProjectDeleteInput,
     threadId: ThreadId,
@@ -980,7 +1041,17 @@ export const make = Effect.gen(function* () {
       projectThreads,
       (thread) =>
         threadCommands
-          .withDeletionLock(threadCommands.withLock(thread.id, deleteChildThread(input, thread.id)))
+          .withDeletionLock(
+            threadCommands.withLock(
+              thread.id,
+              Effect.gen(function* () {
+                // Read under the lock: it may have become a captain since the list was read.
+                const { captain } = yield* threadProjections.getThread(thread.id);
+                if (captain != null) yield* giveBackThreads(input, thread.id);
+                yield* deleteChildThread(input, thread.id);
+              }),
+            ),
+          )
           .pipe(
             Effect.mapError(
               (cause) =>

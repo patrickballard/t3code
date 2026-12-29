@@ -3135,6 +3135,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     messageId: MessageId,
     notification: OrchestrationV2ThreadProjection["messages"][number]["notification"],
   ) {
+    // Another message told the captain of its moved threads already, or the moves were undone.
+    if (messageId.startsWith("message:captain-moved:")) {
+      const threadId = projection.thread.id;
+      const untold = yield* readUntoldMoves(projectionStore, threadId).pipe(
+        Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })),
+      );
+      return untold.every(({ captainThread }) => captainThread.said !== undefined);
+    }
     if (notification?.source.kind !== "delegated_task" || notification.outcome !== "updated")
       return false;
     const source = notification.source;
@@ -3198,7 +3206,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         events,
         projection,
         run,
-        now: yield* DateTime.now,
+        // It ends with the turn before it, so the thread goes on showing that turn's result.
+        now:
+          projection.runs.findLast((earlier) => earlier.completedAt !== null)?.completedAt ??
+          (yield* DateTime.now),
       });
     }
     const cancellations = yield* Ref.get(events);

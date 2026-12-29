@@ -24,6 +24,15 @@ export function connectMachineAccess(
   return machine.directAccess ? "direct" : "none";
 }
 
+/** Without a tunnel the account lists the machine's own loopback address, or a tunnel that is gone. */
+export function tunnelHttpBaseUrl(
+  machine: Pick<RelayClientEnvironmentRecord, "endpoint" | "directAccess"> | undefined,
+): string | undefined {
+  return machine && connectMachineAccess(machine) === "tunnel"
+    ? machine.endpoint.httpBaseUrl
+    : undefined;
+}
+
 /** Whether `route` is a T3 Connect route to a machine without a tunnel, so nothing connects over it. */
 export function isRouteWithoutTunnel(
   discovery: RelayEnvironmentDiscoveryState,

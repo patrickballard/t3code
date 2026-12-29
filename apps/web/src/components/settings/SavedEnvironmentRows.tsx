@@ -29,7 +29,7 @@ import {
   localEnvironmentMcpUrl,
   type ConnectionCatalogEntry,
 } from "@t3tools/client-runtime/connection";
-import { tunnelsToFree } from "@t3tools/client-runtime/relay";
+import { tunnelHttpBaseUrl, tunnelsToFree } from "@t3tools/client-runtime/relay";
 import * as Option from "effect/Option";
 import { mSource, msg, T, useGT, useMessages, plural, part } from "gt-react";
 import type { MessageResolver } from "../../i18n/messages";
@@ -232,14 +232,10 @@ export function SavedBackendListRow({
   if (discoveredDescriptor !== undefined && discoveredDescriptor !== lastDescriptor) {
     setLastDescriptor(discoveredDescriptor);
   }
-  const discoveredRelayHttpBaseUrl =
-    relayDiscovery.environments.get(environmentId)?.environment.endpoint.httpBaseUrl;
-  const [lastRelayHttpBaseUrl, setLastRelayHttpBaseUrl] = useState(discoveredRelayHttpBaseUrl);
-  if (
-    discoveredRelayHttpBaseUrl !== undefined &&
-    discoveredRelayHttpBaseUrl !== lastRelayHttpBaseUrl
-  ) {
-    setLastRelayHttpBaseUrl(discoveredRelayHttpBaseUrl);
+  const discoveredMachine = relayDiscovery.environments.get(environmentId)?.environment;
+  const [lastMachine, setLastMachine] = useState(discoveredMachine);
+  if (discoveredMachine !== undefined && discoveredMachine !== lastMachine) {
+    setLastMachine(discoveredMachine);
   }
   const retryNow = useAtomCommand(environmentCatalog.retryNow);
   const {
@@ -252,7 +248,7 @@ export function SavedBackendListRow({
   const connectedTarget = isConnected && prepared._tag === "Some" ? prepared.value.target : null;
   const mcpUrl = environmentMcpUrl({
     entry: environment.entry,
-    relayHttpBaseUrl: discoveredRelayHttpBaseUrl ?? lastRelayHttpBaseUrl,
+    relayHttpBaseUrl: tunnelHttpBaseUrl(discoveredMachine ?? lastMachine),
     connectedTarget,
   });
   const machineKind = resolveEnvironmentMachineKind(

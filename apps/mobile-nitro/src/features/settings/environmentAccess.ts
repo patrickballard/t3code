@@ -7,6 +7,7 @@ import {
   pairingShareOptions,
   type PairingShareOption,
 } from "@t3tools/client-runtime/environment-access";
+import { tunnelHttpBaseUrl } from "@t3tools/client-runtime/relay";
 import { AuthAccessReadScope, AuthAccessWriteScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { DEFAULT_HOSTED_APP_URL } from "@t3tools/shared/connectAuth";
@@ -74,9 +75,10 @@ export function usePairingShareOptions(
   const prepared = Option.getOrNull(
     useAtomValue(environmentSession.preparedConnectionValueAtom(environmentId)),
   );
-  const connectHttpBaseUrl = useAtomValue(
-    relayEnvironmentDiscovery.stateValueAtom,
-  ).environments.get(environmentId)?.environment.endpoint.httpBaseUrl;
+  const connectHttpBaseUrl = tunnelHttpBaseUrl(
+    useAtomValue(relayEnvironmentDiscovery.stateValueAtom).environments.get(environmentId)
+      ?.environment,
+  );
   if (entry === undefined || credential === null) return [];
   return pairingShareOptions(
     {

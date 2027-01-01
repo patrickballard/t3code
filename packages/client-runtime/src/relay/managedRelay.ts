@@ -533,13 +533,15 @@ const RELAY_FAULT_ERRORS: ReadonlySet<string> = new Set<RelayProtectedErrorType[
 export function isRelayOutage(error: ManagedRelayClientError): boolean {
   if (error._tag === "ManagedRelayRequestTimeoutError") return true;
   if (error._tag !== "ManagedRelayRequestFailedError") return false;
+  // The Clerk token ran out while the request waited in line, which is no decision either.
+  if (isRejectedDpopAccessToken(error)) return true;
   if (error.relayError !== undefined) return RELAY_FAULT_ERRORS.has(error.relayError._tag);
   return error.status === undefined ? error.transportFailed === true : error.status >= 500;
 }
 
 /** The relay says this sign-in or link no longer counts, perhaps in a way only newer clients know. */
 export function isRelayRefusal(error: ManagedRelayClientError): boolean {
-  if (error._tag !== "ManagedRelayRequestFailedError") return false;
+  if (error._tag !== "ManagedRelayRequestFailedError" || isRelayOutage(error)) return false;
   const { relayError, status } = error;
   if (relayError === undefined) return status === 401 || status === 403;
   return (

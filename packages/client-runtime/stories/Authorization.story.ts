@@ -736,6 +736,54 @@ describe("Spec: Authorization, DPoP Renewal, and Relay Auth", () => {
     );
   });
 
+  it.effect("renews at a host whose Clerk token ran out while it queued", () => {
+    const boxes = [1, 2, 3].map((index) =>
+      Story.Host.define(`env-queued-${index}`, {
+        label: `Box ${index}`,
+        httpBaseUrl: `https://queued-${index}.example.test`,
+        dpopEnabled: true,
+        capabilities: { repositoryIdentity: true, connectSessionRenewal: true },
+      }),
+    );
+    return Story.make({
+      name: "relay-outage-stale-clerk-token",
+      initialCloudAccount: readableAccount,
+      hosts: boxes,
+    })(
+      ...boxes.flatMap((box) => [
+        Story.Relay.linkHost(box),
+        Story.Client.registerRelay(box),
+        Story.Client.awaitConnected(box, { minGeneration: 1 }),
+        Auth.rememberCounts(box),
+      ]),
+      Story.do("hang the relay until the third Clerk token has run out", (state) => {
+        // A host first waits for the relay's /health, so its answer comes after the relay's 401.
+        for (const box of boxes) state.host(box).endpointBehavior().httpDelay = "4 seconds";
+        const { handleFetch } = state.relay;
+        state.relay.tokenExchangeDelay = "9 seconds";
+        let requests = 0;
+        state.relay.handleFetch = async (url, init) => {
+          requests += 1;
+          if (requests < 3) {
+            await handleFetch(url, init);
+            return new Response(null, { status: 504 });
+          }
+          return Response.json(
+            {
+              _tag: "RelayAuthInvalidError",
+              code: "auth_invalid",
+              reason: "invalid_bearer",
+              traceId: "trace-stale-clerk-token",
+            },
+            { status: 401 },
+          );
+        };
+      }),
+      Story.advance("3565 seconds"),
+      ...boxes.map((box) => Auth.expectCounts(box, { tokenExchangesDelta: 1, socketsDelta: 0 })),
+    );
+  });
+
   it.effect.each([
     {
       answer: "has no tunnel for the host",

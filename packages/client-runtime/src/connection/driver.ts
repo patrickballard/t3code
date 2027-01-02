@@ -871,7 +871,9 @@ export const make = Effect.gen(function* () {
     const report = (progress: ConnectionDriverProgress) =>
       Effect.suspend(() => {
         if (progress.stage !== "synchronizing") return reportProgress(progress);
-        if (synchronizing) return Effect.void;
+        // The thread list is asked for over the session in the report, so a ticket session that
+        // replaces this one still has to be reported.
+        if (synchronizing) return reportProgress({ ...progress, stage: "opening" });
         synchronizing = true;
         return reportProgress(progress);
       });

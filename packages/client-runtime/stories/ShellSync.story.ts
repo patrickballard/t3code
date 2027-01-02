@@ -4,6 +4,7 @@ import {
   OrchestrationV2ShellStreamItem,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
 import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import { describe, expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
@@ -24,7 +25,7 @@ import * as ThreadCommandQueue from "../src/state/threadCommandQueue.ts";
 import { recordRpcStream } from "../testkit/story/Runner.ts";
 import * as Story from "../testkit/story/Story.ts";
 
-const { Rpc, Shell } = Story;
+const { Connection, Rpc, Shell } = Story;
 const { Activity } = Rpc;
 const {
   CACHED_SEQUENCE,
@@ -425,6 +426,46 @@ describe("Spec: Environment Shell Synchronization", () => {
       Shell.expectLive(relay, { sequence: HTTP_SEQUENCE }),
     );
   });
+
+  it.effect.each([
+    { socket: "refused", endpoint: { headerSockets: "refused" } },
+    { socket: "slow", endpoint: { socketOpenDelay: "1500 millis" } },
+  ] as const)(
+    "asks for the shell beside the config when a ticket replaces a $socket T3 Connect header socket",
+    ({ socket: headerSocket, endpoint }) => {
+      const relay = Shell.familyBox(`env-ticket-after-${headerSocket}`);
+      return Story.make({
+        name: `shell-ticket-after-${headerSocket}-headers`,
+        connection: { directWebSocketHeaders: "dpop" },
+        initialCloudAccount: { accountId: "account-1" },
+        hosts: [relay],
+      })(
+        Shell.setClock(NOW),
+        Shell.open(relay, { transport: "relay", http: "snapshot" }),
+        Shell.acceptSub(relay),
+        Shell.push(relay, Shell.synced()),
+        Shell.expectLive(relay, { sequence: HTTP_SEQUENCE }),
+
+        Connection.setEndpoint(relay, endpoint),
+        Shell.holdConfig(relay),
+        Shell.dropSocket(relay, { awaitPhase: "backoff" }),
+        Story.Client.retryNow(relay),
+        ...Array.from({ length: 30 }, () => Story.advance("100 millis")),
+        Story.do("the ticket socket asked for both", (state) => {
+          const socket = state.host(relay).sockets.at(-1)!;
+          expect(socket.headers).toBeUndefined();
+          expect(socket.sentRequests().map(({ tag }) => tag)).toEqual([
+            WS_METHODS.subscribeServerConfig,
+            ORCHESTRATION_V2_WS_METHODS.subscribeShell,
+          ]);
+        }),
+        Shell.releaseConfig(relay, { awaitPhase: "connected" }),
+        Shell.acceptSub(relay, { match: { afterSequence: HTTP_SEQUENCE } }),
+        Shell.push(relay, Shell.synced()),
+        Shell.expectLive(relay, { sequence: HTTP_SEQUENCE }),
+      );
+    },
+  );
 
   it.effect("reloads over HTTP when a valid cache crosses 12h expiry mid-handshake", () => {
     const relay = Shell.familyBox("env-early-expiring");

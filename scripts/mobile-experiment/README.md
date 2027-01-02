@@ -118,7 +118,7 @@ vp run mobile:experiment run --builds /tmp/builds --device <id> --hosts 5
 - `--target` is `android`, `ios` or `ios-simulator`. For a 32-bit Android phone, add `--abi armeabi-v7a` to `build`.
 - A run with `--hosts` still needs A's commit (or `--hosts-ref`) in the local repo to start the test machines.
 
-If only JS changed, both commits share one native app and runs alternate without reinstalling. Different native code, images or fonts produce two apps, and the tool reinstalls and warms up between runs.
+If only JS changed, both commits share one native app and runs alternate without reinstalling. They also share its saved data, so before each switch the tool launches the next version once without measuring it. `resume` does not need that. Different native code, images or fonts produce two apps, and the tool reinstalls and warms up between runs.
 
 All worktrees share the cache in `~/.cache/t3-experiment` (change it with `T3_EXPERIMENT_CACHE`). During a run it also holds an Android phone's original app. Delete the cache only when nothing is running and no killed run is waiting for recovery.
 

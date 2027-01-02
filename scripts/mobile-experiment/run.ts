@@ -47,6 +47,8 @@ const MAX_INVALID_PAIRS = 3;
 /** What only this phone knows: which machines it has, and which app is on it. */
 interface PhoneState {
   installed: string | null;
+  /** The arm that launched last. The next launch starts from what it saved. */
+  launched: Build | null;
   savedMachines: number;
   reachable: number;
   runs: number;
@@ -82,6 +84,7 @@ export async function runExperiment(options: RunOptions) {
   const measure = async (phone: Phone, place: number) => {
     const state: PhoneState = {
       installed: null,
+      launched: null,
       savedMachines: 0,
       reachable: 0,
       runs: 0,
@@ -132,6 +135,7 @@ export async function runExperiment(options: RunOptions) {
         appId,
         threadId === undefined ? undefined : `t3code-dev://threads/${environmentId}/${threadId}`,
       );
+      state.launched = build;
       const finished = async (window: number) => {
         const limit = Date.now() + (request.holdSeconds + 20) * 1_000;
         while (Date.now() < limit) {
@@ -268,6 +272,10 @@ export async function runExperiment(options: RunOptions) {
         const records: string[] = [];
         for (const build of order) {
           if (await install(build)) await warmUp(build, 1);
+          // Both arms share the app's saved data, and one may not read what the other left there. So
+          // each is measured after a launch of its own, as the returns of a run always are.
+          if (state.launched !== build && SCENARIOS[scenario].returns === 0)
+            await start(build, `warm-${build.arm.name}`);
           const { sample, saved, expected } = await start(build, build.arm.name);
           const problems = [
             ...sample.problems,
